@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <title>MyPortfolio Visualizer (Backend Inputs)</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+  <script src="{{ url_for('static', filename='socket.io.min.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body data-allow-ibdata="{{ '1' if allow_ibdata else '0' }}">
+  <header class="topbar">
+    <span class="brand">MyPortfolio Visualizer (Backend Inputs)</span>
+    <span id="conn-status" class="status">Connecting…</span>
+    <span class="spacer"></span>
+    <span class="muted">Signed in as {{ username }}</span>
+    <form method="post" action="{{ url_for('logout') }}" class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="secondary">Log out</button>
+    </form>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="allocation" role="tab">Allocation</button>
+    <button class="tab" data-tab="beta" role="tab">Beta</button>
+    <button class="tab" data-tab="covariance" role="tab">covariance</button>
+    <button class="tab" data-tab="analyzer" role="tab">Analyzer</button>
+    <button class="tab" data-tab="config" role="tab">Config</button>
+  </nav>
+
+  <main>
+    <section id="tab-allocation" class="panel active">
+      <div class="header-row"><h2>Portfolio allocation</h2><button id="alloc-refresh">Refresh</button></div>
+      <div class="param-bar">
+        <label>Start Date <input id="alloc-startdate" value="01/01/2020" size="11"></label>
+        <label>Holding Period (yrs) <select id="alloc-holding"></select></label>
+        <label>Rolling Window (yrs) <select id="alloc-rolling"></select></label>
+        <label>Div Tax Rate <select id="alloc-tax"></select></label>
+        <button id="alloc-enter">enter</button>
+      </div>
+      <div class="two-col charts">
+        <canvas id="pie-allocation" width="420" height="380"></canvas>
+        <canvas id="pie-tangent" width="420" height="380"></canvas>
+      </div>
+      <div class="two-col tables stack">
+        <div class="scroll"><table id="portfolio-table"></table></div>
+        <div class="scroll"><table id="risk-table"></table></div>
+      </div>
+      <p id="alloc-msg" class="msg"></p>
+    </section>
+
+    <section id="tab-beta" class="panel">
+      <div class="header-row"><h2>Systematic risk (betas)</h2><button id="beta-refresh">Refresh</button></div>
+      <div class="scroll"><table id="beta-table"></table></div>
+    </section>
+
+    <section id="tab-covariance" class="panel">
+      <div class="header-row"><h2>Covariance heatmap</h2><button id="cov-refresh">Refresh</button></div>
+      <h3 class="center">Weighted covariance matrix</h3>
+      <div class="scroll"><table id="cov-table" class="heatmap"></table></div>
+      <div class="scroll"><table id="hpr-table"></table></div>
+    </section>
+
+    <section id="tab-analyzer" class="panel">
+      <form id="analyzer-form" class="form-grid">
+        <label for="an-startdate">Start Date (dd/mm/yyyy):</label><input id="an-startdate" value="01/05/2015">
+        <label for="an-holding">Holding Period Year:</label><input id="an-holding" value="0.25">
+        <label for="an-rolling">Rolling Years:</label><input id="an-rolling" value="5">
+        <label for="an-tax">Dividend Tax Rate:</label><input id="an-tax" value="0.3">
+      </form>
+      <select id="an-cmd"></select>
+      <div><button id="an-run">Run Analysis</button> <span id="an-msg" class="msg"></span></div>
+      <div id="an-results" class="results"></div>
+    </section>
+
+    <section id="tab-config" class="panel">
+      <select id="cfg-stock"></select>
+      <div><button id="cfg-add">Add Stock</button></div>
+      <div><button id="cfg-remove">Remove Selected</button></div>
+      <select id="cfg-selected" multiple size="10"></select>
+      <select id="cfg-script"></select>
+      <div><button id="cfg-run">Run Script</button></div>
+      <pre id="cfg-output"></pre>
+    </section>
+  </main>
+
+  <div id="viewer" class="viewer hidden" role="dialog" aria-modal="true">
+    <div class="viewer-bar"><span id="viewer-title"></span><button id="viewer-close">Close</button></div>
+    <img id="viewer-img" alt="">
+  </div>
+</body>
+</html>

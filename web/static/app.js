@@ -1,0 +1,350 @@
+/* Web version of ui/Dashboard.py. Talks only to this web app's own origin;
+   the web app forwards to the Flask backend after checking the login session. */
+(function () {
+  "use strict";
+  const CSRF = document.querySelector('meta[name="csrf-token"]').content;
+  const $ = (id) => document.getElementById(id);
+
+  // ------------------------------------------------------------ helpers
+  function el(tag, text, cls) {
+    const e = document.createElement(tag);
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    if (cls) e.className = cls;
+    return e;
+  }
+  const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+  const isNum = (v) => v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
+  const f2 = (v) => num(v).toFixed(2);
+  const f4 = (v) => num(v).toFixed(4);
+
+  async function api(path, opts) {
+    opts = opts || {};
+    const headers = Object.assign({ "Accept": "application/json" }, opts.headers || {});
+    if (opts.method && opts.method !== "GET") {
+      headers["X-CSRF-Token"] = CSRF;
+      headers["Content-Type"] = "application/json";
+    }
+    const r = await fetch("/api/" + path, Object.assign({}, opts, { headers, credentials: "same-origin" }));
+    if (r.status === 401) { window.location.href = "/login"; throw new Error("session expired"); }
+    if (!r.ok) throw new Error("Failed to fetch " + path + " (HTTP " + r.status + ")");
+    return r.json();
+  }
+
+  function setMsg(id, text, err) {
+    const m = $(id); m.textContent = text || ""; m.classList.toggle("err", !!err);
+  }
+
+  function fillTable(table, headers, rows, opts) {
+    opts = opts || {};
+    table.replaceChildren();
+    const thead = el("thead"), hr = el("tr");
+    headers.forEach((h, j) => hr.appendChild(el("th", h, opts.textCols && opts.textCols.includes(j) ? "txt" : "")));
+    thead.appendChild(hr); table.appendChild(thead);
+    const tb = el("tbody");
+    rows.forEach((row) => {
+      const tr = el("tr", null, row.cls);
+      row.cells.forEach((c, j) => {
+        const td = el("td", null, opts.textCols && opts.textCols.includes(j) ? "txt" : "");
+        if (c instanceof Node) td.appendChild(c); else td.textContent = c === null || c === undefined ? "" : String(c);
+        tr.appendChild(td);
+      });
+      tb.appendChild(tr);
+    });
+    table.appendChild(tb);
+  }
+
+  // ------------------------------------------------------------ tabs
+  document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x === b));
+    document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + b.dataset.tab));
+  }));
+
+  // ------------------------------------------------------------ data state
+  const state = { positions: [], tangent: {}, betas: {}, risk: {}, riskTarget: {}, editing: false };
+
+  async function refreshAll() {
+    setMsg("alloc-msg", "Loading…");
+    const get = async (p) => { try { return await api(p); } catch (e) { setMsg("alloc-msg", e.message, true); return null; } };
+    const [pos, cov, bet, tan, risk] = await Promise.all([
+      get("positions"), get("covariance"), get("betas"), get("tangent"), get("risk")]);
+    if (Array.isArray(pos)) state.positions = pos;
+    if (tan) state.tangent = tan;
+    if (bet) state.betas = bet;
+    if (risk) { state.risk = risk.current || {}; state.riskTarget = risk.target || {}; }
+    else { state.riskTarget = {}; }
+    computeMetrics();
+    renderAllocation();
+    renderRisk();
+    renderBeta();
+    renderCovariance(cov);
+    if ($("alloc-msg").textContent === "Loading…") setMsg("alloc-msg", "");
+  }
+
+  // Same calculations as PortfolioVisualizer._calculate_portfolio_metrics in the Qt app.
+  function computeMetrics() {
+    const df = state.positions;
+    const total = df.reduce((s, r) => s + num(r.MarketValue), 0);
+    df.forEach((r) => {
+      r["PnL%"] = num(r.AvgCost) > 0 ? (num(r.Price) - num(r.AvgCost)) / num(r.AvgCost) * 100 : 0;
+      r["UnrealizedPnL"] = num(r.MarketValue) - num(r.AvgCost) * num(r.Qty);
+      r["CurrentWeight%"] = total > 0 ? num(r.MarketValue) / total * 100 : 0;
+      const t = state.tangent && state.tangent[r.Ticker] !== undefined ? state.tangent[r.Ticker] : 0;
+      r["TangentWeight%"] = state.tangent ? num(t) * 100 : 0;
+      let target = r["TangentWeight%"] / 100;
+      const inp = r.Input;
+      if (inp !== null && inp !== undefined && String(inp).trim() !== "" && isNum(inp)) target = Number(inp) / 100;
+      r["QtyToRebalance"] = (num(r.Price) > 0 && total > 0) ? target * total / num(r.Price) - num(r.Qty) : 0;
+    });
+  }
+
+  // ------------------------------------------------------------ Allocation tab
+  const PIE_COLORS = ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b07aa1", "#ff9da7", "#9c755f", "#bab0ac"];
+  function drawPie(canvas, labels, values, title) {
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = "#1d2330"; ctx.font = "15px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText(title, W / 2, 22);
+    const total = values.reduce((s, v) => s + Math.max(0, v), 0);
+    if (!labels.length || total <= 0) {
+      ctx.fillText(labels.length ? "All values are zero" : "No data", W / 2, H / 2); return;
+    }
+    const cx = W / 2 - 40, cy = H / 2 + 12, R = Math.min(W, H) / 2 - 60;
+    let a = -Math.PI / 2;
+    values.forEach((v, i) => {
+      const frac = Math.max(0, v) / total;
+      const a2 = a + frac * 2 * Math.PI;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, R, a, a2); ctx.closePath();
+      ctx.fillStyle = PIE_COLORS[i % PIE_COLORS.length]; ctx.fill();
+      ctx.strokeStyle = "#fff"; ctx.stroke();
+      if (frac >= 0.01) {
+        const mid = (a + a2) / 2;
+        ctx.fillStyle = "#111"; ctx.font = "12px sans-serif";
+        ctx.fillText((frac * 100).toFixed(1) + "%", cx + Math.cos(mid) * R * 0.68, cy + Math.sin(mid) * R * 0.68 + 4);
+      }
+      a = a2;
+    });
+    ctx.textAlign = "left"; ctx.font = "12px sans-serif";
+    labels.forEach((l, i) => {
+      const y = 44 + i * 17;
+      ctx.fillStyle = PIE_COLORS[i % PIE_COLORS.length]; ctx.fillRect(W - 78, y - 9, 11, 11);
+      ctx.fillStyle = "#1d2330"; ctx.fillText(l, W - 62, y);
+    });
+  }
+
+  function renderAllocation() {
+    const df = state.positions;
+    drawPie($("pie-allocation"), df.map((r) => r.Ticker), df.map((r) => num(r.MarketValue)), "Allocation by market value");
+    const tk = Object.keys(state.tangent || {}).sort((a, b) => state.tangent[b] - state.tangent[a]);
+    drawPie($("pie-tangent"), tk, tk.map((t) => num(state.tangent[t])), "Tangent portfolio weights");
+
+    const cols = ["Ticker", "MarketValue", "Qty", "Price", "AvgCost", "PnL%", "UnrealizedPnL",
+      "CurrentWeight%", "TangentWeight%", "QtyToRebalance", "Position", "Input"];
+    const rows = df.map((r) => {
+      const input = el("input", null, "cell");
+      input.type = "text";
+      input.value = r.Input === "" || r.Input === null || r.Input === undefined ? "" : f2(r.Input);
+      input.dataset.ticker = r.Ticker;
+      input.setAttribute("aria-label", "Target weight for " + r.Ticker);
+      input.addEventListener("change", () => onInputChanged(r.Ticker, input.value.trim()));
+      return { cells: [r.Ticker, f2(r.MarketValue), String(Math.trunc(num(r.Qty))), f2(r.Price), f2(r.AvgCost),
+        f2(r["PnL%"]) + "%", f4(r.UnrealizedPnL), f2(r["CurrentWeight%"]) + "%", f2(r["TangentWeight%"]) + "%",
+        isNum(r.QtyToRebalance) ? String(Math.trunc(r.QtyToRebalance)) : "", r.Position, input] };
+    });
+    if (df.length) {
+      const sum = (k) => df.reduce((s, r) => s + num(r[k]), 0);
+      rows.push({ cls: "total", cells: ["TOTAL", f2(sum("MarketValue")), "", "", "", "", f4(sum("UnrealizedPnL")),
+        f2(sum("CurrentWeight%")) + "%", f2(sum("TangentWeight%")) + "%", "", "", f2(sum("Input"))] });
+    }
+    fillTable($("portfolio-table"), cols, rows, { textCols: [0, 10] });
+  }
+
+  async function onInputChanged(ticker, value) {
+    try {
+      await api("update_input", { method: "POST", body: JSON.stringify({ Ticker: ticker, Input: value }) });
+      await refreshAll();
+    } catch (e) { setMsg("alloc-msg", "Failed to update Input for " + ticker + ": " + e.message, true); }
+  }
+
+  function renderRisk() {
+    const m = state.risk || {};
+    const keys = Object.keys(m);
+    if (!keys.length) { fillTable($("risk-table"), ["Message"], [{ cells: ["No risk data"] }]); return; }
+    const fmt = (v) => typeof v === "number" ? v.toFixed(4) : (v === null || v === undefined ? "" : String(v));
+    const rows = keys.map((k) => ({ cells: [k, fmt(m[k]),
+      state.riskTarget && k in state.riskTarget ? fmt(state.riskTarget[k]) : ""] }));
+    fillTable($("risk-table"), ["Metric", "Value (Current)", "Value (Target Weight)"], rows, { textCols: [0] });
+  }
+
+  function setupAllocationControls() {
+    ["0.25", "1", "2", "5", "10"].forEach((v) => { $("alloc-holding").appendChild(el("option", v)); $("alloc-rolling").appendChild(el("option", v)); });
+    $("alloc-holding").value = "0.25"; $("alloc-rolling").value = "0.25";
+    ["0.0", "0.15", "0.3"].forEach((v) => $("alloc-tax").appendChild(el("option", v)));
+    $("alloc-enter").addEventListener("click", async () => {
+      try {
+        await api("update_params", { method: "POST", body: JSON.stringify({
+          startdate: $("alloc-startdate").value, holdingPeriodYear: $("alloc-holding").value,
+          rollingYr: $("alloc-rolling").value, divTaxRate: $("alloc-tax").value }) });
+        await refreshAll();
+      } catch (e) { setMsg("alloc-msg", e.message, true); }
+    });
+    $("alloc-refresh").addEventListener("click", refreshAll);
+  }
+
+  // ------------------------------------------------------------ Beta tab
+  function renderBeta() {
+    const b = state.betas || {};
+    const tickers = Object.keys(b).filter((t) => t.toLowerCase() !== "portfolio");
+    if (!tickers.length) { fillTable($("beta-table"), ["Message"], [{ cells: ["No beta data"] }]); return; }
+    const rows = tickers.map((t) => ({ cells: [t, "SPY", num(b[t].beta).toFixed(3),
+      (num(b[t].capm_er) * 100).toFixed(2) + "%", (num(b[t].alpha) * 100).toFixed(2) + "%"] }));
+    const p = b.portfolio || {};
+    rows.push({ cls: "total", cells: ["Portfolio", "-", num(p.beta).toFixed(3), "-", (num(p.alpha) * 100).toFixed(2) + "%"] });
+    fillTable($("beta-table"), ["Ticker", "Market ETF", "Weighted Beta", "CAPM E[R]", "Alpha"], rows, { textCols: [0, 1] });
+  }
+
+  // ------------------------------------------------------------ covariance tab
+  function coolwarm(t) {
+    // approximation of matplotlib's coolwarm diverging map, t in [0, 1]
+    const stops = [[59, 76, 192], [221, 221, 221], [180, 4, 38]];
+    const [a, b, f] = t < 0.5 ? [stops[0], stops[1], t * 2] : [stops[1], stops[2], (t - 0.5) * 2];
+    return a.map((c, i) => Math.round(c + (b[i] - c) * f));
+  }
+
+  function renderCovariance(cov) {
+    if (!cov || !cov.matrix || !cov.tickers) {
+      fillTable($("cov-table"), ["Message"], [{ cells: ["No covariance data"] }]); return;
+    }
+    const tk = cov.tickers, m = cov.matrix, hpr = cov.weighted_hpr || {};
+    const flat = m.flat().map(Number);
+    const vmin = Math.min(...flat), vmax = Math.max(...flat);
+    fillTable($("cov-table"), [""].concat(tk), tk.map((rowT, i) => ({
+      cells: [rowT].concat(tk.map((_, j) => {
+        const v = Number(m[i][j]);
+        const span = el("span", v.toExponential(2));
+        span.dataset.v = v;
+        return span;
+      }))
+    })), { textCols: [0] });
+    const body = $("cov-table").querySelectorAll("tbody tr");
+    body.forEach((tr) => tr.querySelectorAll("td").forEach((td) => {
+      const s = td.querySelector("span"); if (!s) return;
+      const t = vmax > vmin ? (Number(s.dataset.v) - vmin) / (vmax - vmin) : 0.5;
+      const [r, g, b] = coolwarm(t);
+      td.style.background = `rgb(${r},${g},${b})`;
+      td.style.color = t > 0.85 || t < 0.12 ? "#fff" : "#111";
+    }));
+    fillTable($("hpr-table"), tk, [{ cells: tk.map((t) => num(hpr[t]).toFixed(6)) }]);
+  }
+
+  // ------------------------------------------------------------ Socket.IO
+  let socket = null;
+  let bucketMap = {};
+  function setStatus(text, cls) { const s = $("conn-status"); s.textContent = text; s.className = "status " + (cls || ""); }
+
+  function connectSocket() {
+    socket = io({ auth: { csrf: CSRF }, withCredentials: true });
+    socket.on("connect", () => { setStatus("Connected", "ok"); socket.emit("get_stocks"); });
+    socket.on("disconnect", () => setStatus("Disconnected", "bad"));
+    socket.on("connect_error", (err) => {
+      setStatus("Not connected", "bad");
+      if (/auth|refus|xhr poll error|unauthorized/i.test(err && err.message || "")) {
+        fetch("/", { credentials: "same-origin", redirect: "manual" }).then((r) => {
+          if (r.type === "opaqueredirect" || r.status === 401 || r.status === 302) window.location.href = "/login";
+        }).catch(() => {});
+      }
+    });
+    socket.on("backend_status", (d) => { if (d && d.connected === false) setStatus("Backend unavailable", "bad"); });
+    socket.on("auth_expired", () => { window.location.href = "/login"; });
+
+    socket.on("analysis_result", (data) => showAnalysis(data || {}));
+    socket.on("stocks_list", (data) => {
+      bucketMap = (data && data.stocks && !Array.isArray(data.stocks)) ? data.stocks : {};
+      const sel = $("cfg-stock"); sel.replaceChildren(); sel.appendChild(el("option", "ALL"));
+      Object.keys(bucketMap).forEach((b) => sel.appendChild(el("option", b)));
+      Object.keys(bucketMap).forEach((b) => (bucketMap[b] || []).forEach((t) => sel.appendChild(el("option", t))));
+    });
+    socket.on("stocks_selected", (data) => {
+      const list = $("cfg-selected"); list.replaceChildren();
+      ((data && data.selected) || []).forEach((s) => list.appendChild(el("option", s)));
+    });
+    socket.on("load_data_result", (data) => {
+      data = data || {};
+      $("cfg-output").textContent = data.status === "success"
+        ? `Script ${data.script} ran successfully:\n\n${data.output || ""}`
+        : `Error running ${data.script || "?"}:\n\n${data.error || "Unknown error"}`;
+    });
+  }
+
+  // ------------------------------------------------------------ Analyzer tab
+  function setupAnalyzer() {
+    ["div", "tangent", "o", "o_avg", "corr", "corr_3d", "ewm_corr_avg", "alpha", "alpha_avg",
+      "beta_avg", "var", "ewm_var", "std", "std_avg"].forEach((c) => $("an-cmd").appendChild(el("option", c)));
+    $("an-run").addEventListener("click", () => {
+      if (!socket || !socket.connected) { setMsg("an-msg", "Not connected to server.", true); return; }
+      setMsg("an-msg", "Running " + $("an-cmd").value + "…");
+      $("an-run").disabled = true;
+      socket.emit("run_analysis", { cmd: $("an-cmd").value, args: {
+        startdate: $("an-startdate").value, holdingPeriodYear: $("an-holding").value,
+        rollingYr: $("an-rolling").value, divTaxRate: $("an-tax").value } });
+    });
+  }
+
+  function showAnalysis(data) {
+    $("an-run").disabled = false;
+    if (Array.isArray(data.selected) && data.selected.length && socket) {
+      socket.emit("set_selected_stocks", { selected: data.selected });
+    }
+    const box = $("an-results"); box.replaceChildren();
+    if (data.error) { setMsg("an-msg", "Error: " + data.error, true); return; }
+    const images = data.images || {};
+    const names = Object.keys(images);
+    names.forEach((name) => {
+      const b64 = images[name];
+      if (typeof b64 !== "string" || !/^[A-Za-z0-9+/=\s]+$/.test(b64)) return;
+      const fig = el("figure"); fig.appendChild(el("figcaption", name));
+      const img = el("img"); img.src = "data:image/png;base64," + b64; img.alt = name;
+      img.addEventListener("click", () => openViewer(name, img.src));
+      fig.appendChild(img); box.appendChild(fig);
+    });
+    setMsg("an-msg", names.length ? "Done: " + names.length + " chart(s)." : "Done: no charts returned.");
+  }
+
+  function openViewer(name, src) {
+    $("viewer-title").textContent = name; $("viewer-img").src = src; $("viewer").classList.remove("hidden");
+  }
+  $("viewer-close").addEventListener("click", () => $("viewer").classList.add("hidden"));
+
+  // ------------------------------------------------------------ Config tab
+  function setupConfig() {
+    const scripts = ["stock", "div"];
+    if (document.body.dataset.allowIbdata === "1") scripts.push("ibdata");
+    scripts.forEach((s) => $("cfg-script").appendChild(el("option", s)));
+    $("cfg-add").addEventListener("click", () => {
+      const selected = $("cfg-stock").value;
+      const current = Array.from($("cfg-selected").options).map((o) => o.value);
+      const add = (t) => { if (!current.includes(t)) current.push(t); };
+      if (selected === "ALL") Object.values(bucketMap).forEach((ts) => (ts || []).forEach(add));
+      else if (Object.prototype.hasOwnProperty.call(bucketMap, selected)) (bucketMap[selected] || []).forEach(add);
+      else if (selected) add(selected);
+      if (socket) socket.emit("set_selected_stocks", { selected: current });
+    });
+    $("cfg-remove").addEventListener("click", () => {
+      const remaining = Array.from($("cfg-selected").options).filter((o) => !o.selected).map((o) => o.value);
+      if (socket) socket.emit("set_selected_stocks", { selected: remaining });
+    });
+    $("cfg-run").addEventListener("click", () => {
+      if (socket) { $("cfg-output").textContent = "Running…"; socket.emit("loadData", { script: $("cfg-script").value }); }
+    });
+  }
+
+  // ------------------------------------------------------------ start
+  setupAllocationControls();
+  setupAnalyzer();
+  setupConfig();
+  $("beta-refresh").addEventListener("click", refreshAll);
+  $("cov-refresh").addEventListener("click", refreshAll);
+  connectSocket();
+  refreshAll();
+  window.__opState = state; // used by automated checks
+})();

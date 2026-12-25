@@ -338,9 +338,269 @@
     });
   }
 
+  // ------------------------------------------------------------ Valuation tab
+  const money = (v, d) => isNum(v) ? Number(v).toLocaleString(undefined, { maximumFractionDigits: d == null ? 2 : d, minimumFractionDigits: d == null ? 2 : d }) : "—";
+  const pct = (v) => isNum(v) ? (Number(v) * 100).toFixed(1) + "%" : "—";
+  const big = (v) => {
+    if (!isNum(v)) return "—";
+    const n = Number(v);
+    const abs = Math.abs(n);
+    if (abs >= 1e12) return (n / 1e12).toFixed(2) + "T";
+    if (abs >= 1e9) return (n / 1e9).toFixed(2) + "B";
+    if (abs >= 1e6) return (n / 1e6).toFixed(2) + "M";
+    return money(n, 0);
+  };
+
+  function card(label, value) {
+    const box = el("div", null, "val-card");
+    box.appendChild(el("div", label, "k"));
+    box.appendChild(el("div", value, "v"));
+    return box;
+  }
+
+  function drawFcfChart(canvas, rows, finance) {
+    const ctx = canvas.getContext("2d");
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    if (!rows || !rows.length) {
+      ctx.fillStyle = "#667085"; ctx.font = "14px sans-serif";
+      ctx.fillText(finance ? "No projected earnings" : "No projected free cash flow", 16, 28);
+      return;
+    }
+    const vals = rows.map((r) => Number(r.fcf) || 0);
+    const max = Math.max(...vals, 1);
+    const pad = { l: 58, r: 16, t: 24, b: 36 };
+    const innerW = W - pad.l - pad.r, innerH = H - pad.t - pad.b;
+    ctx.strokeStyle = "#d5d8de"; ctx.beginPath();
+    ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + innerH); ctx.lineTo(pad.l + innerW, pad.t + innerH); ctx.stroke();
+    const bw = innerW / rows.length * 0.62;
+    rows.forEach((r, i) => {
+      const x = pad.l + (i + 0.5) * (innerW / rows.length) - bw / 2;
+      const h = Math.max(0, (Number(r.fcf) || 0) / max * innerH);
+      ctx.fillStyle = "#2f5fd0";
+      ctx.fillRect(x, pad.t + innerH - h, bw, h);
+      ctx.fillStyle = "#1d2330"; ctx.font = "11px sans-serif"; ctx.textAlign = "center";
+      ctx.fillText("Y" + r.year, x + bw / 2, H - 14);
+    });
+    ctx.textAlign = "right"; ctx.fillStyle = "#667085";
+    ctx.fillText(big(max), pad.l - 6, pad.t + 10);
+    ctx.fillText("0", pad.l - 6, pad.t + innerH);
+    ctx.textAlign = "left"; ctx.fillStyle = "#1d2330"; ctx.font = "13px sans-serif";
+    ctx.fillText(finance ? "Projected net income" : "Projected free cash flow", pad.l, 16);
+  }
+
+  function renderValuation(data) {
+    const box = $("val-results");
+    box.replaceChildren();
+    if (!data || !data.ok) {
+      box.appendChild(el("p", (data && (data.error || "Valuation failed.")) || "Valuation failed.", "val-warn"));
+      return;
+    }
+    const mkt = data.market || {};
+    const comb = data.combination || {};
+    const fwd = data.forward_return || {};
+    const growth = data.growth || {};
+    const conf = growth.confidence || {};
+    const ind = data.industry || {};
+
+    const cards = el("div", null, "val-cards");
+    cards.appendChild(card("Market price", money(mkt.price)));
+    cards.appendChild(card("Combined equity value / share", money(comb.price_per_share)));
+    const upside = isNum(comb.price_per_share) && isNum(mkt.price) && mkt.price ? (comb.price_per_share / mkt.price - 1) : null;
+    cards.appendChild(card("Gap vs market", pct(upside)));
+    cards.appendChild(card("10-year total return", fwd.ok ? pct(fwd.total_return_10y) : "—"));
+    cards.appendChild(card("10-year annualized return", fwd.ok ? pct(fwd.annualized_return) : "—"));
+    cards.appendChild(card("Growth confidence", (conf.label || "—") + (isNum(conf.score) ? " (" + pct(conf.score) + ")" : "")));
+    box.appendChild(cards);
+
+    const head = el("div", null, "val-block");
+    head.appendChild(el("h3", (data.name || data.ticker) + " · " + (ind.label || "")));
+    head.appendChild(el("p", "As of " + (data.as_of || "") + ". Industry handling: " + (ind.hybrid ? "hybrid" : "single industry") + ".", "val-note"));
+    (ind.reasons || []).forEach((r) => head.appendChild(el("p", r, "val-note")));
+    box.appendChild(head);
+
+    const pieces = data.pieces || {};
+    const pblock = el("div", null, "val-block");
+    pblock.appendChild(el("h3", "Three pieces of value"));
+    const ptable = el("table");
+    fillTable(ptable, ["Piece", "Value per share", "How it is treated"], [
+      { cells: ["Steady existing business", pieces.steady && pieces.steady.ok ? money(pieces.steady.price_per_share) : "—",
+        (pieces.steady && (pieces.steady.method || pieces.steady.reason)) || ""] },
+      { cells: ["Realistic future growth", pieces.realistic_growth ? money(pieces.realistic_growth.realistic_per_share) : "—",
+        pieces.realistic_growth ? pieces.realistic_growth.method + " Unadjusted growth piece: " + money(pieces.realistic_growth.unadjusted_per_share) + "." : ""] },
+      { cells: ["Potential not yet realized", "Not capitalized",
+        ((pieces.potential && pieces.potential.themes) || []).join("; ") + (((pieces.potential && pieces.potential.themes) || []).length ? ". " : "") + ((pieces.potential && pieces.potential.note) || "")] },
+    ], { textCols: [0, 2] });
+    pblock.appendChild(ptable);
+    box.appendChild(pblock);
+
+    const cblock = el("div", null, "val-block");
+    cblock.appendChild(el("h3", "Models and combination rule"));
+    cblock.appendChild(el("p", comb.rule || "", "val-note"));
+    const ctable = el("table");
+    const modelRows = [];
+    Object.keys(data.models || {}).forEach((key) => {
+      const m = data.models[key] || {};
+      const used = (comb.rows || []).find((r) => r.model === key);
+      modelRows.push({ cells: [
+        m.label || key,
+        m.ok ? money(m.price_per_share) : "Not used",
+        used ? pct(used.weight) : "0%",
+        m.ok ? (used ? money(used.contribution) : "Shown separately") : (m.reason || ""),
+      ] });
+    });
+    if (comb.price_per_share != null) {
+      modelRows.push({ cls: "total", cells: ["Combined equity price", money(comb.price_per_share), "100%", "Weighted average of the models in use"] });
+    }
+    fillTable(ctable, ["Model", "Equity price / share", "Weight", "Contribution or reason"], modelRows, { textCols: [0, 3] });
+    cblock.appendChild(ctable);
+    box.appendChild(cblock);
+
+    const gblock = el("div", null, "val-block");
+    gblock.appendChild(el("h3", "Growth, confidence, and cost of capital"));
+    gblock.appendChild(el("p", growth.note || "", "val-note"));
+    gblock.appendChild(el("p", growth.fade_rule || "", "val-note"));
+    (conf.notes || []).forEach((n) => gblock.appendChild(el("p", n, "val-note")));
+    const cap = data.capital || {};
+    const capTable = el("table");
+    fillTable(capTable, ["Input", "Value"], [
+      { cells: ["Risk-free rate", pct(cap.risk_free)] },
+      { cells: ["Beta", isNum(cap.beta) ? Number(cap.beta).toFixed(2) : "—"] },
+      { cells: ["Equity risk premium", pct(cap.equity_risk_premium)] },
+      { cells: ["Cost of equity", pct(cap.cost_of_equity)] },
+      { cells: ["WACC", pct(cap.wacc)] },
+      { cells: ["Terminal growth", pct(data.terminal_growth)] },
+      { cells: ["Starting growth", pct(growth.start_growth)] },
+    ], { textCols: [0] });
+    gblock.appendChild(capTable);
+    box.appendChild(gblock);
+
+    const fblock = el("div", null, "val-block");
+    const financeFlow = data.industry && data.industry.primary === "finance";
+    fblock.appendChild(el("h3", financeFlow ? "Projected net income and growth" : "Projected free cash flow and growth"));
+    const canvas = el("canvas", null, "val-chart");
+    canvas.width = 860; canvas.height = 280;
+    fblock.appendChild(canvas);
+    const ftable = el("table");
+    const hasUnits = (data.projected_fcf || []).some((r) => r.units);
+    const frows = (data.projected_fcf || []).map((r) => {
+      const cells = [String(r.year), pct(r.growth)];
+      if (hasUnits) {
+        cells.push(r.units ? big(r.units) : "—", r.fcf_per_unit ? money(r.fcf_per_unit) : "—");
+      }
+      cells.push(big(r.fcf), pct(r.fcf_growth), r.basis || "");
+      return { cells };
+    });
+    const headers = ["Year", "Growth"];
+    if (hasUnits) headers.push("Units", "FCF / unit");
+    headers.push(financeFlow ? "Projected net income" : "Free cash flow", "Growth of amount", "Basis");
+    fillTable(ftable, headers, frows, { textCols: [headers.length - 1] });
+    const fscroll = el("div", null, "scroll"); fscroll.appendChild(ftable); fblock.appendChild(fscroll);
+    box.appendChild(fblock);
+    drawFcfChart(canvas, data.projected_fcf || [], data.industry && data.industry.primary === "finance");
+
+    const hblock = el("div", null, "val-block");
+    hblock.appendChild(el("h3", "Reported history"));
+    hblock.appendChild(el("p", (data.history && data.history.fcf_definition) || "", "val-note"));
+    const hist = data.history || {};
+    const years = Array.from(new Set([].concat(
+      (hist.revenue || []).map((p) => p.year),
+      (hist.fcf || []).map((p) => p.year),
+      (hist.net_income || []).map((p) => p.year),
+    ))).sort();
+    const byYear = (arr) => { const m = {}; (arr || []).forEach((p) => { m[p.year] = p.value; }); return m; };
+    const rev = byYear(hist.revenue), fcfh = byYear(hist.fcf), ni = byYear(hist.net_income);
+    const htable = el("table");
+    fillTable(htable, ["Year", "Revenue", "Net income", "Free cash flow"], years.map((y) => ({
+      cells: [String(y), big(rev[y]), big(ni[y]), big(fcfh[y])],
+    })), { textCols: [0] });
+    hblock.appendChild(htable);
+    if ((hist.units || []).length) {
+      const ut = el("table");
+      fillTable(ut, ["Year", "Produced", "Delivered", "Filing"], hist.units.map((u) => ({
+        cells: [u.year || "—", u.produced ? big(u.produced) : "—", u.delivered ? big(u.delivered) : "—",
+          (u.form || "") + " " + (u.filing_date || "")],
+      })), { textCols: [3] });
+      hblock.appendChild(el("p", "Unit volumes read from annual reports:", "val-note"));
+      hblock.appendChild(ut);
+    }
+    box.appendChild(hblock);
+
+    const rblock = el("div", null, "val-block");
+    rblock.appendChild(el("h3", "10-year forward return"));
+    if (fwd.ok) {
+      rblock.appendChild(el("p", fwd.assumption || "", "val-note"));
+      rblock.appendChild(el("p", "Total return after 10 years: " + pct(fwd.total_return_10y) +
+        ". Annualized: " + pct(fwd.annualized_return) + ". Dividend yield used: " + pct(fwd.dividend_yield) + ".", "val-note"));
+      const rt = el("table");
+      fillTable(rt, ["Year", "Implied price", "Capital return", "Dividend yield", "Total return"],
+        (fwd.yearly || []).map((r) => ({ cells: [String(r.year), money(r.price), pct(r.capital_return), pct(r.dividend_yield), pct(r.total_return)] })));
+      rblock.appendChild(rt);
+    } else {
+      rblock.appendChild(el("p", fwd.reason || "Forward return unavailable.", "val-warn"));
+    }
+    box.appendChild(rblock);
+
+    if (data.company_direction) {
+      const dblock = el("div", null, "val-block");
+      dblock.appendChild(el("h3", "Company direction from filings or public description"));
+      dblock.appendChild(el("p", data.company_direction, "val-note"));
+      const latest = (data.filings && data.filings.latest) || {};
+      if (latest.url) dblock.appendChild(el("p", "Source filing: " + (latest.form || "") + " " + (latest.date || "") + " · " + latest.url, "val-note"));
+      box.appendChild(dblock);
+    }
+
+    if (data.workbook_reference) {
+      const w = data.workbook_reference;
+      const wblock = el("div", null, "val-block");
+      wblock.appendChild(el("h3", "Workbook reference: Tesla DCF from MyValuation.xlsx"));
+      wblock.appendChild(el("p", w.method || "", "val-note"));
+      const wt = el("table");
+      fillTable(wt, ["Case", "WACC", "Enterprise value ($M)", "Equity value ($M)", "Price / share"],
+        (w.cases || []).map((c) => ({ cells: [c.label, pct(c.wacc), money(c.enterprise_value_musd), money(c.equity_value_musd), money(c.price_per_share)] })),
+        { textCols: [0] });
+      wblock.appendChild(wt);
+      const yt = el("table");
+      fillTable(yt, ["Year", "Unit growth", "Units", "FCF / unit", "FCF ($M)", "FCF growth"],
+        (w.years || []).map((r) => ({ cells: [String(r.year), pct(r.growth), money(r.units, 0), money(r.fcf_per_unit), money(r.fcf_musd), pct(r.fcf_growth)] })));
+      wblock.appendChild(el("p", "Workbook forecast path, using 2022 inputs:", "val-note"));
+      const ys = el("div", null, "scroll"); ys.appendChild(yt); wblock.appendChild(ys);
+      box.appendChild(wblock);
+    }
+
+    const sblock = el("div", null, "val-block");
+    sblock.appendChild(el("h3", "Data sources, gaps, and limitations"));
+    (data.sources || []).forEach((s) => sblock.appendChild(el("p", "Used: " + s, "val-note")));
+    (data.gaps || []).forEach((s) => sblock.appendChild(el("p", "Gap: " + s, "val-warn")));
+    (data.limitations || []).forEach((s) => sblock.appendChild(el("p", s, "val-note")));
+    box.appendChild(sblock);
+  }
+
+  function setupValuation() {
+    const run = async () => {
+      const ticker = ($("val-ticker").value || "").trim().toUpperCase();
+      if (!ticker) { setMsg("val-msg", "Enter a ticker.", true); return; }
+      $("val-run").disabled = true;
+      setMsg("val-msg", "Valuing " + ticker + " from public data…");
+      $("val-results").replaceChildren();
+      try {
+        const data = await api("valuation?ticker=" + encodeURIComponent(ticker));
+        renderValuation(data);
+        setMsg("val-msg", data.ok ? "Done." : (data.error || "Valuation failed."), !data.ok);
+      } catch (e) {
+        setMsg("val-msg", e.message, true);
+      } finally {
+        $("val-run").disabled = false;
+      }
+    };
+    $("val-run").addEventListener("click", run);
+    $("val-ticker").addEventListener("keydown", (ev) => { if (ev.key === "Enter") run(); });
+  }
+
   // ------------------------------------------------------------ start
   setupAllocationControls();
   setupAnalyzer();
+  setupValuation();
   setupConfig();
   $("beta-refresh").addEventListener("click", refreshAll);
   $("cov-refresh").addEventListener("click", refreshAll);

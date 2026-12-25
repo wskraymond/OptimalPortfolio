@@ -1,6 +1,6 @@
 # OptimalPortfolio web dashboard
 
-Web version of `ui/Dashboard.py` (same tabs: Allocation, Beta, covariance, Analyzer, Config).
+Web version of `ui/Dashboard.py` (same tabs: Allocation, Beta, covariance, Analyzer, Config) plus a Valuation tab.
 It is an authenticating gateway in front of the existing Flask + Socket.IO backend
 (`backend/Server.py`). The backend has **no authentication of its own**, so it must stay
 bound to 127.0.0.1 or a private network. Only this web app should be reachable.
@@ -27,6 +27,21 @@ Login name defaults to `raymond`. The generated password is in
   supports Socket.IO (sessions and rate-limit counters are held in memory, so one worker only).
 - The Config tab's `ibdata` script (logs in to Interactive Brokers) is disabled unless
   `OP_WEB_ALLOW_IBDATA=1`.
+
+## Valuation tab
+
+`GET /api/valuation?ticker=TSLA` is served by this web app after login. It does not use the
+portfolio backend, Interactive Brokers, or any brokerage account.
+
+The engine follows the Tesla workbook in `sheet/MyValuation.xlsx`: free cash flow is operating
+cash flow plus capital expenditure, growth is held and then halved, and a 10-year DCF uses a
+terminal growth rate and WACC. Live values come from Yahoo Finance (`yfinance`, with
+`yahooquery` as a fallback) and SEC EDGAR filings. If a filing cannot be fetched, the tab says so.
+
+Several models are shown separately and combined with visible industry weights. Hybrids such as
+Tesla (automobile and technology) average those weight sets. The tab also splits steady business,
+confidence-adjusted growth, and unproven potential, and reports a 10-year forward return for later
+Sharpe work.
 
 ## Security controls
 

@@ -26,6 +26,7 @@
     <button class="tab" data-tab="beta" role="tab">Beta</button>
     <button class="tab" data-tab="covariance" role="tab">covariance</button>
     <button class="tab" data-tab="analyzer" role="tab">Analyzer</button>
+    <button class="tab" data-tab="valuation" role="tab">Valuation</button>
     <button class="tab" data-tab="config" role="tab">Config</button>
   </nav>
 
@@ -72,6 +73,19 @@
       <select id="an-cmd"></select>
       <div><button id="an-run">Run Analysis</button> <span id="an-msg" class="msg"></span></div>
       <div id="an-results" class="results"></div>
+    </section>
+
+    <section id="tab-valuation" class="panel">
+      <div class="header-row">
+        <h2>Stock valuation</h2>
+      </div>
+      <p class="muted">Pick a ticker. The tab values it from public financial data with several models, then combines them into one equity price per share. Tesla also shows the workbook DCF reconstructed from MyValuation.xlsx.</p>
+      <div class="param-bar">
+        <label>Ticker <input id="val-ticker" value="TSLA" size="10" maxlength="12" autocomplete="off"></label>
+        <button id="val-run">Value stock</button>
+        <span id="val-msg" class="msg"></span>
+      </div>
+      <div id="val-results" class="val-results"></div>
     </section>
 
     <section id="tab-config" class="panel">

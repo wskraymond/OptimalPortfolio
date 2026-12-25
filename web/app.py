@@ -31,6 +31,8 @@ import time
 from collections import defaultdict, deque
 from urllib.parse import urlsplit
 
+import sys
+
 import requests
 import socketio as sio_client
 from flask import (Flask, abort, jsonify, make_response, redirect, render_template,
@@ -41,6 +43,13 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 log = logging.getLogger("op_web")
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+# Valuation runs inside this web app so it stays behind the same login gate.
+# It uses public Yahoo / SEC data and does not call the unauthenticated backend.
+from valuation.engine import value_ticker  # noqa: E402
+
 SECRETS_DIR = os.environ.get("OP_WEB_SECRETS_DIR", "/workspace/op-run/web-secrets")
 BACKEND_URL = os.environ.get("OP_BACKEND_URL", "http://127.0.0.1:5000").rstrip("/")
 USERNAME = os.environ.get("OP_WEB_USERNAME", "raymond")
@@ -391,6 +400,23 @@ def dashboard():
     sess = request.environ["op_session"]
     return render_template("dashboard.html", csrf_token=sess["csrf"], username=sess["user"],
                            allow_ibdata=ALLOW_IBDATA)
+
+
+# ---------------------------------------------------------------- valuation (local, login required)
+@app.get("/api/valuation")
+def api_valuation():
+    sess = request.environ.get("op_session") or {}
+    sid = sess.get("sid") or client_ip()
+    if not heavy_rates.hit("val:" + sid, HEAVY_LIMIT_PER_MIN, 60):
+        return jsonify({"error": "Too many valuation requests. Please wait."}), 429
+    ticker = request.args.get("ticker", "")
+    try:
+        result = value_ticker(ticker)
+    except Exception:
+        log.exception("valuation failed")
+        return jsonify({"error": "Valuation failed. See the server log for details."}), 500
+    # Handled misses stay HTTP 200 with ok=false so the tab can show the gap.
+    return jsonify(result)
 
 
 # ---------------------------------------------------------------- backend API proxy

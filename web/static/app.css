@@ -59,4 +59,16 @@ table.heatmap td, table.heatmap th { text-align: center; font-variant-numeric: t
 .login-card form { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
 .login-card button { margin-top: 12px; background: var(--accent); color: #fff; border-color: var(--accent); padding: 8px; }
 .error { color: #a3332b; background: #fdecea; border: 1px solid #f5c2bd; padding: 6px 8px; border-radius: 6px; }
+.val-results { margin-top: 12px; }
+.val-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin: 10px 0 14px; }
+.val-card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #f8f9fb; }
+.val-card .k { color: var(--muted); font-size: 12px; }
+.val-card .v { font-size: 20px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.val-block { margin: 16px 0; }
+.val-block h3 { font-size: 15px; margin: 0 0 8px; }
+.val-note { color: var(--muted); margin: 6px 0; }
+.val-warn { color: #8a4b08; background: #fff6e8; border: 1px solid #f0d3a2; padding: 8px 10px; border-radius: 6px; }
+.val-chart { width: 100%; max-width: 860px; height: 280px; border: 1px solid var(--line); background: #fff; }
+#tab-valuation .scroll { max-height: 420px; margin-top: 6px; }
+#tab-valuation td.txt, #tab-valuation th.txt { white-space: normal; max-width: 720px; line-height: 1.35; }
 @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }

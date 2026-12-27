@@ -20,6 +20,7 @@ from pm.freedata import (
     fetch_yahoo_financials_fallback,
     fetch_yahoo_nav,
     fetch_yahoo_news,
+    fetch_yahoo_shares,
     fetch_yahoo_trailing_eps,
     load_sec_ticker_map,
 )
@@ -184,6 +185,15 @@ def run_daily_job(tickers=None, years=6, seed_paper_if_empty=False, price_source
                 else:
                     try:
                         fundamentals = fetch_sec_fundamentals(ticker, cik_row["cik"])
+                        shares = ((fundamentals.get("fields") or {}).get("shares_outstanding") or {}).get("value")
+                        if ticker == "BRK-B" or shares is None:
+                            yahoo_shares = fetch_yahoo_shares(ticker)
+                            if yahoo_shares.get("shares"):
+                                fundamentals["fields"]["shares_outstanding"] = {
+                                    "value": yahoo_shares["shares"],
+                                    "source": yahoo_shares["source"],
+                                    "label": "Share count from yfinance because the traded class count was missing or not comparable.",
+                                }
                         if "eps_diluted" in (fundamentals.get("missing_fields") or []):
                             yahoo_eps = fetch_yahoo_trailing_eps(ticker)
                             if yahoo_eps.get("eps_diluted") is not None:

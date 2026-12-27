@@ -31,6 +31,12 @@ LEGACY_RULES = {
 }
 IMPROVED_RULES = {
     "use_unreliable_stock_valuation": False,
+    "use_growth_valuation": False,
+    "weekly_step": 0.5,
+}
+GROWTH_RULES = {
+    "use_unreliable_stock_valuation": False,
+    "use_growth_valuation": True,
     "weekly_step": 0.5,
 }
 
@@ -324,32 +330,39 @@ def run_operating_loop(weeks=13, store=None):
         # Reproduce the lagging quarter with the rules that used unreliable fair values,
         # then apply the diagnosed change and rerun. No person has to approve this.
         baseline_version = {
-            "version_id": "platform-0.1.0",
-            "rules": dict(LEGACY_RULES),
-            "notes": "Baseline paper quarter using unreliable stock fair values as trade signals.",
+            "version_id": "platform-0.2.0",
+            "rules": dict(IMPROVED_RULES),
+            "notes": "Paper quarter after unreliable zero-growth fair values were removed as trade signals.",
         }
         before = run_paper_quarter(store, baseline_version, weeks=weeks)
         before_review = before["review"]
         improvement = None
         after = before
         after_version = baseline_version
-        if before_review.get("improvement_triggered"):
-            improvement = diagnose_and_improve(
-                before_review,
-                baseline_version,
-                unreliable_stock_tickers=before_review.get("unreliable_stock_tickers"),
-            )
-            if improvement.get("changed"):
-                after_version = improvement["version"]
-                _persist_version(store, after_version)
-                after = run_paper_quarter(store, after_version, weeks=weeks)
-                if after["review"].get("improvement_triggered"):
-                    second = diagnose_and_improve(after["review"], after_version)
-                    if second.get("changed"):
-                        improvement["follow_up"] = second
-                        after_version = second["version"]
-                        _persist_version(store, after_version)
-                        after = run_paper_quarter(store, after_version, weeks=weeks)
+        growth_bundle = load_live_bundle(store, rules=GROWTH_RULES)
+        usable = [
+            ticker
+            for ticker, val in (growth_bundle["valuations"]["valuations"] or {}).items()
+            if ticker not in {"SPY", "QQQ", "GLD", "VOO", "IAU"} and (val or {}).get("reliable_for_trade")
+        ]
+        if usable:
+            improvement = {
+                "changed": True,
+                "cause": "A growth-aware workbook fade valuation is now available for " + ", ".join(usable) + ".",
+                "applied_change": "Set use_growth_valuation to true and use the combined equity value only when it is reliable.",
+                "human_wait": False,
+                "usable_tickers": usable,
+                "version": {
+                    "version_id": "platform-0.3.0",
+                    "previous": "platform-0.2.0",
+                    "created_at": datetime.now(timezone.utc).isoformat(),
+                    "rules": dict(GROWTH_RULES),
+                    "notes": "Use growth-aware stock valuation as a trade input only when reliable.",
+                },
+            }
+            after_version = improvement["version"]
+            _persist_version(store, after_version)
+            after = run_paper_quarter(store, after_version, weeks=weeks)
         review = dict(after["review"])
         review["before"] = {
             "platform_version": baseline_version["version_id"],

@@ -399,15 +399,18 @@
 
     const cards = pkg.decision_cards || [];
     const table = el("table");
-    fillTable(table, ["Ticker", "Action", "Current %", "Suggested %", "Price", "Fair value", "Method", "Monthly risk %", "Thesis changed", "Rationale"],
+    fillTable(table, ["Ticker", "Action", "Current %", "Suggested %", "Price", "Fair value", "Method", "10y return", "Growth", "Confidence", "Monthly risk %", "Thesis changed", "Rationale"],
       cards.map((c) => ({
         cells: [
           c.ticker, c.action, c.current_weight_pct, c.suggested_weight_pct, c.price,
           c.valuation && c.valuation.fair_value != null ? c.valuation.fair_value : ((c.valuation && c.valuation.diagnostic_fair_value != null) ? ("unavailable; diagnostic " + c.valuation.diagnostic_fair_value) : ((c.valuation && c.valuation.reason) || "unavailable")),
           c.valuation && c.valuation.method || "",
+          c.valuation && c.valuation.ten_year_return && c.valuation.ten_year_return.annualized_return != null ? (c.valuation.ten_year_return.annualized_return * 100).toFixed(2) + "%" : "",
+          c.valuation && c.valuation.realizable_growth && c.valuation.realizable_growth.start_growth != null ? (c.valuation.realizable_growth.start_growth * 100).toFixed(2) + "%" : "",
+          c.valuation && c.valuation.confidence ? c.valuation.confidence.label : "",
           c.monthly_risk_pct, String(c.thesis_changed), c.rationale || "",
         ],
-      })), { textCols: [0, 1, 6, 9] });
+      })), { textCols: [0, 1, 6, 9, 10, 12] });
     box.appendChild(el("h3", "Decision cards"));
     const wrap = el("div", null, "scroll");
     wrap.appendChild(table);

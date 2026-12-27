@@ -109,6 +109,15 @@ class MarketStore:
             )
             """,
             """
+            CREATE TABLE IF NOT EXISTS model_valuation (
+                ticker text,
+                as_of timestamp,
+                source text,
+                payload text,
+                PRIMARY KEY (ticker, as_of)
+            ) WITH CLUSTERING ORDER BY (as_of DESC)
+            """,
+            """
             CREATE TABLE IF NOT EXISTS data_provenance (
                 dataset text,
                 ticker text,
@@ -336,6 +345,29 @@ class MarketStore:
     def load_portfolio(self):
         rows = self.session.execute("SELECT ticker, account_id, position_type, qty, price, market_value, avg_cost, target_weight FROM portfolio")
         return [dict(r._asdict()) for r in rows]
+
+    def insert_model_valuation(self, payload):
+        raw_as_of = payload.get("as_of")
+        if isinstance(raw_as_of, str):
+            as_of = datetime.fromisoformat(raw_as_of.replace("Z", "+00:00"))
+        else:
+            as_of = raw_as_of or utcnow()
+        self.session.execute(
+            "INSERT INTO model_valuation (ticker, as_of, source, payload) VALUES (%s,%s,%s,%s)",
+            (payload["ticker"], as_of, payload.get("source"), json.dumps(payload)),
+        )
+        self.record_provenance("model_valuation", payload["ticker"], payload.get("source"), as_of, {
+            "method": payload.get("method"),
+            "fair_value": payload.get("fair_value"),
+            "reliable_for_trade": payload.get("reliable_for_trade"),
+        })
+
+    def latest_model_valuation(self, ticker):
+        row = self.session.execute(
+            "SELECT payload FROM model_valuation WHERE ticker=%s LIMIT 1",
+            (ticker,),
+        ).one()
+        return json.loads(row.payload) if row else None
 
     def latest_fundamental(self, ticker):
         row = self.session.execute(

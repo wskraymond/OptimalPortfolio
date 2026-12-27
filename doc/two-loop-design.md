@@ -44,6 +44,7 @@ Interactive Brokers login is not allowed here. The second loop therefore runs as
 - A quarterly review compares paper P&L and Sharpe with the market benchmark.
 - If the quarter lags, the review records the diagnosed cause, applies a bounded rule change, saves a new platform version, and reruns the paper quarter on that version. No person has to approve that change for the loop to continue.
 - Stock fair values from zero-growth EPS capitalization are diagnostic only. They are not used as sell signals.
+- A growth-aware valuation follows the workbook fade: hold starting growth for four years, then halve it, discount free cash flow, and combine available industry models into one equity value. Missing inputs stay missing.
 - No real broker orders are sent.
 - Historical prices currently come from the free Yahoo path. `pm.prices.IbHistoricalPriceSource` is the later plug-in point for IB historical prices only.
 

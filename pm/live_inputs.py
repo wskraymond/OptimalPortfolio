@@ -5,6 +5,7 @@ stay missing; they are not replaced with invented numbers.
 """
 from datetime import date
 
+from pm.growth_valuation import value_stock
 from pm.marketstore import MarketStore
 
 ETF_TICKERS = {"SPY", "QQQ", "GLD", "VOO", "IAU"}
@@ -145,6 +146,61 @@ def compute_valuation(ticker, price, fundamental, risk_free_pct, rules=None):
     }
 
 
+def _series_points(fields, name):
+    item = (fields or {}).get(name) or {}
+    value = item.get("value")
+    return value if isinstance(value, list) else []
+
+
+def price_beta(series, benchmark):
+    if len(series) < 30 or len(benchmark) < 30:
+        return None
+    left = {row["date"]: row["close"] for row in series}
+    right = {row["date"]: row["close"] for row in benchmark}
+    dates = sorted(set(left) & set(right))
+    if len(dates) < 30:
+        return None
+    rets_a = []
+    rets_b = []
+    for i in range(1, len(dates)):
+        prev, cur = dates[i - 1], dates[i]
+        if left[prev] > 0 and right[prev] > 0:
+            rets_a.append(left[cur] / left[prev] - 1.0)
+            rets_b.append(right[cur] / right[prev] - 1.0)
+    if len(rets_a) < 20:
+        return None
+    mean_a = sum(rets_a) / len(rets_a)
+    mean_b = sum(rets_b) / len(rets_b)
+    var_b = sum((x - mean_b) ** 2 for x in rets_b) / (len(rets_b) - 1)
+    if var_b <= 0:
+        return None
+    cov = sum((a - mean_a) * (b - mean_b) for a, b in zip(rets_a, rets_b)) / (len(rets_a) - 1)
+    return cov / var_b
+
+
+def growth_inputs_from_store(ticker, price, fundamental, risk_free_pct, series, spy_series):
+    fields = (fundamental or {}).get("fields") or {}
+    shares = _field_value(fields, "shares_outstanding")
+    return {
+        "ticker": ticker,
+        "price": price,
+        "risk_free_pct": risk_free_pct,
+        "beta": price_beta(series, spy_series),
+        "revenue_fy": _series_points(fields, "revenue_fy"),
+        "operating_cash_flow_fy": _series_points(fields, "operating_cash_flow_fy"),
+        "capex_fy": _series_points(fields, "capex_fy"),
+        "cash": ( _field_value(fields, "cash") or 0) + (_field_value(fields, "marketable_securities") or 0) if (_field_value(fields, "cash") is not None or _field_value(fields, "marketable_securities") is not None) else None,
+        "debt": _field_value(fields, "debt"),
+        "shares": shares,
+        "equity": _field_value(fields, "equity"),
+        "net_income": _field_value(fields, "net_income"),
+        "unit_volume_fy": _series_points(fields, "unit_volume_fy") or None,
+        "fcf_per_unit": _field_value(fields, "fcf_per_unit"),
+        "source": (fundamental or {}).get("source"),
+        "as_of": (fundamental or {}).get("as_of"),
+    }
+
+
 def historical_cagr(prices, years=3):
     if len(prices) < 2:
         return None
@@ -166,6 +222,7 @@ def load_live_bundle(store=None, rules=None):
             raise RuntimeError("Cassandra Portfolio table is empty")
         macro = store.latest_macro("DGS10")
         rf = None if not macro else macro["value"]
+        spy_series = store.load_prices("SPY")
         holdings = []
         prices = []
         valuations = {}
@@ -198,17 +255,40 @@ def load_live_bundle(store=None, rules=None):
             valuation = compute_valuation(ticker, last, fundamental, rf, rules=rules)
             cagr = historical_cagr(series)
             valuation["long_term_return_pct"] = cagr
+            use_growth = (rules or {}).get("use_growth_valuation", True)
+            if ticker not in ETF_TICKERS and use_growth and not (rules or {}).get("use_unreliable_stock_valuation"):
+                growth = value_stock(growth_inputs_from_store(ticker, last, fundamental, rf, series, spy_series))
+                growth["long_term_return_pct"] = cagr
+                growth["diagnostic_zero_growth_fair_value"] = valuation.get("diagnostic_fair_value")
+                store.insert_model_valuation({
+                    "ticker": ticker,
+                    "as_of": growth.get("as_of") or (fundamental or {}).get("as_of") or date.today().isoformat(),
+                    "source": growth.get("source"),
+                    "method": growth.get("method"),
+                    "fair_value": growth.get("fair_value"),
+                    "reliable_for_trade": growth.get("reliable_for_trade"),
+                    "payload": growth,
+                })
+                valuation = growth
             reliable = bool(valuation.get("reliable_for_trade") and valuation.get("available"))
             valuations[ticker] = {
                 "fair_value": valuation.get("fair_value") if reliable else None,
-                "diagnostic_fair_value": valuation.get("diagnostic_fair_value"),
+                "diagnostic_fair_value": valuation.get("diagnostic_fair_value") or valuation.get("computed_fair_value") or valuation.get("diagnostic_zero_growth_fair_value"),
                 "method": valuation.get("method") if reliable else "unavailable",
-                "long_term_return_pct": cagr,
+                "long_term_return_pct": valuation.get("long_term_return_pct", cagr),
                 "gap_pct": valuation.get("gap_pct") if reliable else None,
                 "reason": valuation.get("reason"),
                 "source": valuation.get("source"),
                 "as_of": valuation.get("as_of"),
                 "inputs": valuation.get("inputs"),
+                "industry": valuation.get("industry"),
+                "realizable_growth": valuation.get("realizable_growth"),
+                "confidence": valuation.get("confidence"),
+                "unrealized_potential": valuation.get("unrealized_potential"),
+                "steady_business": valuation.get("steady_business"),
+                "ten_year_return": valuation.get("ten_year_return"),
+                "models": valuation.get("models"),
+                "missing_fields": valuation.get("missing_fields"),
                 "approved": False,
                 "available": reliable,
                 "reliable_for_trade": reliable,

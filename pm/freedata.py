@@ -60,6 +60,40 @@ def _latest_fact(units_map, prefer_forms=("10-K", "10-Q", "20-F", "40-F"), prefe
     return best
 
 
+def _fy_series(units_map, prefer_forms=("10-K", "20-F", "10-K/A")):
+    by_end = {}
+    for unit, rows in (units_map or {}).items():
+        for row in rows or []:
+            if prefer_forms and row.get("form") not in prefer_forms:
+                continue
+            if row.get("fp") != "FY" or row.get("val") is None or not row.get("end"):
+                continue
+            current = by_end.get(row["end"])
+            candidate = {
+                "value": row["val"],
+                "unit": unit,
+                "end": row.get("end"),
+                "fy": row.get("fy"),
+                "fp": row.get("fp"),
+                "form": row.get("form"),
+                "filed": row.get("filed"),
+            }
+            if current is None or (candidate.get("filed") or "") >= (current.get("filed") or ""):
+                by_end[row["end"]] = candidate
+    return [by_end[end] for end in sorted(by_end)]
+
+
+def _first_fy_series(usgaap, names):
+    best_name, best_series = None, []
+    for name in names:
+        series = _fy_series((usgaap.get(name) or {}).get("units") or {})
+        if not series:
+            continue
+        if not best_series or series[-1]["end"] > best_series[-1]["end"]:
+            best_name, best_series = name, series
+    return best_name, best_series
+
+
 def fetch_sec_fundamentals(ticker, cik):
     cik_str = f"{int(cik):010d}"
     raw = _get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik_str}.json", SEC_HEADERS)
@@ -70,6 +104,21 @@ def fetch_sec_fundamentals(ticker, cik):
     def gaap(name):
         item = usgaap.get(name) or {}
         return _latest_fact(item.get("units") or {})
+
+    def latest_of(names, prefer_fp=None):
+        best = None
+        best_name = None
+        for name in names:
+            item = usgaap.get(name) or {}
+            fact = _latest_fact(item.get("units") or {}, prefer_fp=prefer_fp)
+            if not fact:
+                continue
+            if best is None or (fact.get("end") or "", fact.get("filed") or "") > (best.get("end") or "", best.get("filed") or ""):
+                best = dict(fact)
+                best_name = name
+        if best is not None:
+            best["concept"] = best_name
+        return best
 
     def dei_fact(name):
         item = dei.get(name) or {}
@@ -85,8 +134,39 @@ def fetch_sec_fundamentals(ticker, cik):
         "operating_cash_flow": gaap("NetCashProvidedByUsedInOperatingActivities"),
         "revenue": gaap("Revenues") or gaap("RevenueFromContractWithCustomerExcludingAssessedTax"),
         "shares_outstanding": dei_fact("EntityCommonStockSharesOutstanding"),
+        "cash": latest_of([
+            "CashAndCashEquivalentsAtCarryingValue",
+            "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+        ]),
+        "marketable_securities": latest_of([
+            "MarketableSecuritiesCurrent",
+            "ShortTermInvestments",
+            "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
+        ]),
+        "debt": latest_of([
+            "LongTermDebt",
+            "LongTermDebtNoncurrent",
+            "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+        ]),
+        "capex": latest_of([
+            "PaymentsToAcquirePropertyPlantAndEquipment",
+            "PaymentsToAcquireProductiveAssets",
+        ], prefer_fp=("FY",)),
     }
-    missing = [name for name, value in fields.items() if value is None]
+    revenue_name, revenue_fy = _first_fy_series(
+        usgaap,
+        ["RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues", "SalesRevenueNet"],
+    )
+    ocf_name, ocf_fy = _first_fy_series(usgaap, ["NetCashProvidedByUsedInOperatingActivities"])
+    capex_name, capex_fy = _first_fy_series(
+        usgaap,
+        ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets"],
+    )
+    fields["revenue_fy"] = {"value": revenue_fy, "concept": revenue_name}
+    fields["operating_cash_flow_fy"] = {"value": ocf_fy, "concept": ocf_name}
+    fields["capex_fy"] = {"value": capex_fy, "concept": capex_name}
+    optional = {"marketable_securities", "revenue_fy", "operating_cash_flow_fy", "capex_fy", "eps_diluted_latest_any_period"}
+    missing = [name for name, value in fields.items() if value is None and name not in optional]
     return {
         "ticker": ticker,
         "cik": int(cik),
@@ -192,6 +272,23 @@ def fetch_fred_series(series_id="DGS10"):
         "last_date": last["date"],
         "last_value": last["value"],
         "observations": len(rows),
+    }
+
+
+def fetch_yahoo_shares(ticker):
+    """Free share count when SEC Class A counts are not the traded share class."""
+    as_of = utc_now()
+    try:
+        import yfinance as yf
+        info = yf.Ticker(ticker).info or {}
+    except Exception as exc:
+        return {"ticker": ticker, "shares": None, "source": "yfinance", "as_of": as_of, "error": str(exc)}
+    shares = info.get("sharesOutstanding") or info.get("impliedSharesOutstanding")
+    return {
+        "ticker": ticker,
+        "shares": None if shares is None else float(shares),
+        "source": "yfinance.sharesOutstanding",
+        "as_of": as_of,
     }
 
 

@@ -1,0 +1,429 @@
+"""Smallest growth-aware stock valuation faithful to sheet/MyValuation.xlsx.
+
+The workbook Tesla DCF grows a base cash-flow stream for 10 years, holds the
+starting growth rate for four years, then halves it each year, discounts at
+WACC, adds a terminal value, and bridges enterprise value to equity per share.
+Unit-economics DCF is used only when production or delivery units and free cash
+flow per unit exist. Missing inputs stay missing.
+"""
+from math import isfinite
+
+WORKBOOK_ERP = 0.059
+WORKBOOK_TERMINAL_GROWTH = {
+    "automobile": 0.02,
+    "technology": 0.03,
+    "retail_consumer": 0.025,
+    "finance": 0.03,
+    "general": 0.025,
+}
+GROWTH_CAP = {
+    "automobile": 0.18,
+    "technology": 0.18,
+    "retail_consumer": 0.12,
+    "finance": 0.08,
+    "general": 0.12,
+}
+FAMILY_WEIGHTS = {
+    "automobile": {"unit_dcf": 0.45, "fcff_dcf": 0.40, "residual_income": 0.15},
+    "technology": {"fcff_dcf": 0.70, "residual_income": 0.30},
+    "retail_consumer": {"fcff_dcf": 0.65, "residual_income": 0.35},
+    "finance": {"residual_income": 1.00},
+    "general": {"fcff_dcf": 0.70, "residual_income": 0.30},
+}
+TICKER_INDUSTRY = {
+    "AAPL": {"primary": "technology", "families": ["technology"], "hybrid": False},
+    "MSFT": {"primary": "technology", "families": ["technology"], "hybrid": False},
+    "CL": {"primary": "retail_consumer", "families": ["retail_consumer"], "hybrid": False},
+    "BRK-B": {"primary": "finance", "families": ["finance"], "hybrid": False},
+    "TSLA": {"primary": "automobile", "families": ["automobile", "technology"], "hybrid": True},
+}
+
+
+def _finite(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if isfinite(number) else None
+
+
+def fade_growth_path(start_growth, years=10, high_growth_years=4):
+    rates = []
+    growth = float(start_growth)
+    for year in range(1, years + 1):
+        if year > high_growth_years:
+            growth = growth / 2.0
+        rates.append(growth)
+    return rates
+
+
+def classify_ticker(ticker):
+    known = TICKER_INDUSTRY.get((ticker or "").upper())
+    if known:
+        families = list(known["families"])
+        return {
+            "primary": known["primary"],
+            "families": families,
+            "hybrid": bool(known["hybrid"]),
+            "label": " + ".join(families),
+            "reason": (
+                "Tesla is treated as a hybrid automobile plus technology case, matching the workbook comparison of auto and technology peers."
+                if known["hybrid"]
+                else "Industry family is taken from the holding's known business."
+            ),
+        }
+    return {
+        "primary": "general",
+        "families": ["general"],
+        "hybrid": False,
+        "label": "general",
+        "reason": "No dedicated industry family is stored for this ticker.",
+    }
+
+
+def _cagr(points):
+    values = [_finite(p.get("value")) for p in points or []]
+    values = [v for v in values if v is not None and v > 0]
+    if len(values) < 2:
+        return None
+    years = len(values) - 1
+    return (values[-1] / values[0]) ** (1.0 / years) - 1.0
+
+
+def _latest(points):
+    if not points:
+        return None
+    return _finite(points[-1].get("value"))
+
+
+def _aligned_fcf(ocf_fy, capex_fy):
+    capex_by_end = {row.get("end"): _finite(row.get("value")) for row in capex_fy or []}
+    out = []
+    for row in ocf_fy or []:
+        ocf = _finite(row.get("value"))
+        capex = capex_by_end.get(row.get("end"))
+        if ocf is None or capex is None:
+            continue
+        out.append({"end": row.get("end"), "value": ocf - abs(capex)})
+    return out
+
+
+def _wacc(inputs, industry):
+    rf = _finite(inputs.get("risk_free_pct"))
+    if rf is None:
+        return None, ["risk_free_rate"]
+    rf = rf / 100.0
+    beta = _finite(inputs.get("beta"))
+    missing = []
+    if beta is None:
+        beta = 1.0
+        missing.append("beta_defaulted_to_1")
+    beta = max(0.4, min(beta, 2.5))
+    cost_equity = rf + beta * WORKBOOK_ERP
+    debt = _finite(inputs.get("debt")) or 0.0
+    equity_mkt = None
+    price = _finite(inputs.get("price"))
+    shares = _finite(inputs.get("shares"))
+    if price and shares:
+        equity_mkt = price * shares
+    tax = 0.21
+    pretax_debt = rf + 0.015
+    after_tax_debt = pretax_debt * (1.0 - tax)
+    if equity_mkt and equity_mkt > 0 and debt > 0:
+        weight_e = equity_mkt / (equity_mkt + debt)
+        weight_d = debt / (equity_mkt + debt)
+        wacc = weight_e * cost_equity + weight_d * after_tax_debt
+    else:
+        wacc = cost_equity
+        weight_e, weight_d = 1.0, 0.0
+    wacc = max(0.06, min(wacc, 0.18))
+    return {
+        "wacc": wacc,
+        "cost_of_equity": cost_equity,
+        "risk_free": rf,
+        "beta": beta,
+        "erp": WORKBOOK_ERP,
+        "erp_source": "sheet/MyValuation.xlsx WACC country market risk premium",
+        "weight_equity": weight_e,
+        "weight_debt": weight_d,
+        "terminal_growth": WORKBOOK_TERMINAL_GROWTH.get(industry, 0.025),
+        "notes": missing,
+    }, []
+
+
+def _dcf_from_base(base, start_growth, wacc, terminal_growth, shares, debt, cash):
+    if base is None or base <= 0:
+        return {"ok": False, "reason": "Latest free cash flow is missing or not positive."}
+    if shares is None or shares <= 0:
+        return {"ok": False, "reason": "Share count is missing."}
+    if wacc is None or wacc <= terminal_growth:
+        return {"ok": False, "reason": "WACC does not exceed terminal growth."}
+    rates = fade_growth_path(start_growth)
+    level = float(base)
+    years = []
+    pv = 0.0
+    for year, growth in enumerate(rates, start=1):
+        level *= 1.0 + growth
+        discounted = level / ((1.0 + wacc) ** year)
+        pv += discounted
+        years.append({"year": year, "growth": growth, "fcf": level, "pv_fcf": discounted})
+    terminal = level * (1.0 + terminal_growth) / (wacc - terminal_growth)
+    pv_terminal = terminal / ((1.0 + wacc) ** len(rates))
+    enterprise = pv + pv_terminal
+    equity = enterprise - (debt or 0.0) + (cash or 0.0)
+    price = equity / shares
+    if price <= 0:
+        return {"ok": False, "reason": "The growth DCF produced a non-positive equity value."}
+    return {
+        "ok": True,
+        "price_per_share": price,
+        "enterprise_value": enterprise,
+        "equity_value": equity,
+        "terminal_value": terminal,
+        "years": years,
+        "base_fcf": base,
+        "start_growth": start_growth,
+        "wacc": wacc,
+        "terminal_growth": terminal_growth,
+    }
+
+
+def _unit_dcf(inputs, start_growth, wacc, terminal_growth):
+    units = inputs.get("unit_volume_fy")
+    fcf_per_unit = _finite(inputs.get("fcf_per_unit"))
+    shares = _finite(inputs.get("shares"))
+    if not units or fcf_per_unit is None or fcf_per_unit <= 0:
+        return {
+            "ok": False,
+            "reason": "Workbook unit DCF needs production or delivery units and free cash flow per unit. Those inputs are missing.",
+        }
+    base_units = _finite(units[-1].get("value") if isinstance(units[-1], dict) else units[-1])
+    if not base_units or base_units <= 0:
+        return {"ok": False, "reason": "Latest unit volume is missing."}
+    base_fcf = base_units * fcf_per_unit
+    result = _dcf_from_base(
+        base_fcf, start_growth, wacc, terminal_growth, shares,
+        _finite(inputs.get("debt")), _finite(inputs.get("cash")),
+    )
+    result["base_units"] = base_units
+    result["fcf_per_unit"] = fcf_per_unit
+    return result
+
+
+def _residual_income(inputs, cost_equity, start_growth):
+    equity = _finite(inputs.get("equity"))
+    net_income = _finite(inputs.get("net_income"))
+    shares = _finite(inputs.get("shares"))
+    if not equity or equity <= 0 or not shares or shares <= 0:
+        return {"ok": False, "reason": "Book equity or share count is missing."}
+    if net_income is None:
+        return {"ok": False, "reason": "Net income is missing."}
+    if cost_equity is None:
+        return {"ok": False, "reason": "Cost of equity is missing."}
+    roe = net_income / equity
+    if roe > 0.50 or roe < -0.20:
+        return {
+            "ok": False,
+            "reason": f"Residual income is not used because ROE {roe:.2%} is outside the usable range for this model.",
+        }
+    growth = max(-0.02, min(start_growth if start_growth is not None else 0.03, 0.08))
+    book = equity
+    pv = 0.0
+    fade_roe = roe
+    years = []
+    for year in range(1, 11):
+        fade_roe = cost_equity + (fade_roe - cost_equity) * 0.85
+        earnings = fade_roe * book
+        residual = earnings - cost_equity * book
+        pv += residual / ((1.0 + cost_equity) ** year)
+        years.append({"year": year, "book": book, "roe": fade_roe, "residual_income": residual})
+        book = book + earnings * (1.0 - max(0.0, min(growth / max(fade_roe, 0.01), 0.8)))
+    equity_value = equity + pv
+    price = equity_value / shares
+    if price <= 0:
+        return {"ok": False, "reason": "Residual income produced a non-positive equity value."}
+    return {
+        "ok": True,
+        "price_per_share": price,
+        "equity_value": equity_value,
+        "starting_roe": roe,
+        "cost_of_equity": cost_equity,
+        "years": years,
+    }
+
+
+def _steady_state(base_fcf, wacc, terminal_growth, shares, debt, cash):
+    if base_fcf is None or base_fcf <= 0 or not shares or wacc is None or wacc <= terminal_growth:
+        return {"ok": False, "reason": "Steady-state free cash flow cannot be capitalized."}
+    enterprise = base_fcf * (1.0 + terminal_growth) / (wacc - terminal_growth)
+    equity = enterprise - (debt or 0.0) + (cash or 0.0)
+    price = equity / shares
+    if price <= 0:
+        return {"ok": False, "reason": "Steady-state equity value is not positive."}
+    return {"ok": True, "price_per_share": price, "enterprise_value": enterprise, "equity_value": equity}
+
+
+def _ten_year_return(market_price, fair_price):
+    if not market_price or market_price <= 0 or not fair_price or fair_price <= 0:
+        return {"ok": False, "reason": "Need a market price and a positive fair value."}
+    total = fair_price / market_price - 1.0
+    annualized = (fair_price / market_price) ** 0.1 - 1.0
+    return {
+        "ok": True,
+        "assumption": "Market price converges to the combined equity value over 10 years.",
+        "total_return": total,
+        "annualized_return": annualized,
+    }
+
+
+def _confidence(inputs, fcf_fy):
+    score = 0.35
+    notes = []
+    revenue = inputs.get("revenue_fy") or []
+    if len(revenue) >= 3:
+        score += 0.20
+        notes.append("At least three fiscal years of revenue are available.")
+    else:
+        notes.append("Revenue history is shorter than three fiscal years.")
+    positive = [row for row in fcf_fy if row.get("value") and row["value"] > 0]
+    if len(positive) >= 3:
+        score += 0.20
+        notes.append("Free cash flow was positive in at least three fiscal years.")
+    else:
+        notes.append("Free cash flow history is short or not consistently positive.")
+    if _finite(inputs.get("shares")):
+        score += 0.15
+        notes.append("A share count is available.")
+    else:
+        notes.append("Share count is missing.")
+    score = max(0.15, min(score, 0.90))
+    label = "High" if score >= 0.70 else "Medium" if score >= 0.50 else "Low"
+    return {"score": round(score, 2), "label": label, "notes": notes}
+
+
+def value_stock(inputs):
+    ticker = (inputs.get("ticker") or "").upper()
+    industry = classify_ticker(ticker)
+    missing = []
+    price = _finite(inputs.get("price"))
+    shares = _finite(inputs.get("shares"))
+    if price is None:
+        missing.append("price")
+    if shares is None or shares <= 0:
+        missing.append("shares")
+    fcf_fy = _aligned_fcf(inputs.get("operating_cash_flow_fy"), inputs.get("capex_fy"))
+    base_fcf = _latest(fcf_fy)
+    if industry["primary"] != "finance":
+        if not inputs.get("operating_cash_flow_fy"):
+            missing.append("operating_cash_flow")
+        if not inputs.get("capex_fy"):
+            missing.append("capex")
+        if base_fcf is None:
+            missing.append("free_cash_flow")
+    if industry["primary"] == "finance":
+        if _finite(inputs.get("equity")) is None:
+            missing.append("equity")
+        if _finite(inputs.get("net_income")) is None:
+            missing.append("net_income")
+    wacc_info, wacc_missing = _wacc(inputs, industry["primary"])
+    missing.extend(wacc_missing)
+    revenue_cagr = _cagr(inputs.get("revenue_fy"))
+    fcf_cagr = _cagr([row for row in fcf_fy if row.get("value") and row["value"] > 0])
+    if revenue_cagr is None and industry["primary"] != "finance":
+        missing.append("revenue_growth_history")
+    cap = GROWTH_CAP.get(industry["primary"], 0.12)
+    raw_growth = revenue_cagr if revenue_cagr is not None else fcf_cagr
+    start_growth = None if raw_growth is None else max(-0.02, min(raw_growth, cap))
+    models = {}
+    if wacc_info and start_growth is not None:
+        models["unit_dcf"] = _unit_dcf(inputs, start_growth, wacc_info["wacc"], wacc_info["terminal_growth"])
+        if industry["primary"] != "finance":
+            models["fcff_dcf"] = _dcf_from_base(
+                base_fcf, start_growth, wacc_info["wacc"], wacc_info["terminal_growth"],
+                shares, _finite(inputs.get("debt")), _finite(inputs.get("cash")),
+            )
+        models["residual_income"] = _residual_income(inputs, wacc_info["cost_of_equity"], start_growth)
+        models["steady_business"] = _steady_state(
+            base_fcf, wacc_info["wacc"], wacc_info["terminal_growth"], shares,
+            _finite(inputs.get("debt")), _finite(inputs.get("cash")),
+        )
+    else:
+        models["unit_dcf"] = {"ok": False, "reason": "Growth history or WACC is missing, so the workbook fade cannot start."}
+        models["fcff_dcf"] = {"ok": False, "reason": "Growth history or WACC is missing."}
+        models["residual_income"] = {"ok": False, "reason": "Growth history or cost of equity is missing."}
+        models["steady_business"] = {"ok": False, "reason": "WACC or free cash flow is missing."}
+
+    weights = {}
+    for family in industry["families"]:
+        for key, weight in (FAMILY_WEIGHTS.get(family) or FAMILY_WEIGHTS["general"]).items():
+            weights[key] = weights.get(key, 0.0) + weight
+    usable = {key: models[key] for key in weights if models.get(key, {}).get("ok")}
+    combined = None
+    if usable and not missing:
+        total_w = sum(weights[key] for key in usable) or 1.0
+        combined = sum(models[key]["price_per_share"] * weights[key] for key in usable) / total_w
+    confidence = _confidence(inputs, fcf_fy)
+    missing_models = []
+    if industry["primary"] == "automobile" and not (models.get("unit_dcf") or {}).get("ok"):
+        missing_models.append("unit_volume_and_fcf_per_unit")
+    if industry["primary"] in ("technology", "retail_consumer", "automobile", "general"):
+        missing_models.append("peer_ev_ebitda")
+    # Combined values can be stored and shown, but they are trade inputs only when
+    # the workbook/industry comparison set is complete. Peer multiples are part of
+    # that comparison and are not invented here.
+    reliable = bool(combined and combined > 0 and confidence["label"] != "Low" and not missing and not missing_models)
+    steady = models.get("steady_business") or {}
+    unrealized = {
+        "available": False,
+        "reason": "Unrealized potential is kept separate and is not added to fair value unless a filing states a quantified opportunity.",
+        "value": 0.0,
+    }
+    result = {
+        "available": reliable,
+        "reliable_for_trade": reliable,
+        "fair_value": round(combined, 4) if reliable else None,
+        "diagnostic_fair_value": round(combined, 4) if combined else None,
+        "computed_fair_value": round(combined, 4) if combined else None,
+        "method": "growth_aware_combined_equity_value" if combined else "unavailable",
+        "industry": industry,
+        "models": models,
+        "model_weights": weights,
+        "wacc": wacc_info,
+        "realizable_growth": {
+            "revenue_cagr": revenue_cagr,
+            "fcf_cagr": fcf_cagr,
+            "start_growth": start_growth,
+            "cap": cap,
+            "fade": "Hold starting growth for four years, then halve it each year, as in the workbook.",
+        },
+        "confidence": confidence,
+        "unrealized_potential": unrealized,
+        "steady_business": {
+            "ok": bool(steady.get("ok")),
+            "price_per_share": None if not steady.get("ok") else round(steady["price_per_share"], 4),
+            "reason": steady.get("reason"),
+        },
+        "ten_year_return": _ten_year_return(price, combined) if combined else {"ok": False, "reason": "No combined fair value."},
+        "missing_fields": missing + missing_models,
+        "inputs": {
+            "price": price,
+            "shares": shares,
+            "base_fcf": base_fcf,
+            "cash": _finite(inputs.get("cash")),
+            "debt": _finite(inputs.get("debt")),
+            "beta": _finite(inputs.get("beta")),
+            "risk_free_pct": _finite(inputs.get("risk_free_pct")),
+        },
+        "gap_pct": None if not (reliable and price) else round((combined - price) / price * 100.0, 2),
+        "source": inputs.get("source") or "sec_companyfacts+fred_dgs10+workbook_fade",
+        "as_of": inputs.get("as_of"),
+        "approved": False,
+        "reason": None if reliable else (
+            "Growth-aware valuation is diagnostic only because these inputs are missing: " + ", ".join(missing + missing_models)
+            if (missing or missing_models) else
+            "Growth-aware valuation did not produce a reliable combined equity value."
+        ),
+    }
+    if industry["primary"] == "automobile" and not (models.get("unit_dcf") or {}).get("ok"):
+        result["unit_dcf_missing"] = models["unit_dcf"]["reason"]
+    return result

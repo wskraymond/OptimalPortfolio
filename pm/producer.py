@@ -169,6 +169,12 @@ def produce_decision(strategy, inputs, previous=None, work_order=None):
                     if val.get("reliable_for_trade") is not None
                     else val.get("fair_value") is not None
                 ),
+                "industry": val.get("industry"),
+                "realizable_growth": val.get("realizable_growth"),
+                "confidence": val.get("confidence"),
+                "steady_business": val.get("steady_business"),
+                "ten_year_return": val.get("ten_year_return"),
+                "missing_fields": val.get("missing_fields"),
             },
             "monthly_risk_pct": monthly,
             "thesis_changed": thesis_changed,

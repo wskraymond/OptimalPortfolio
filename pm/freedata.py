@@ -68,10 +68,21 @@ def _fy_series(units_map, prefer_forms=("10-K", "20-F", "10-K/A")):
                 continue
             if row.get("fp") != "FY" or row.get("val") is None or not row.get("end"):
                 continue
+            start = row.get("start")
+            if start:
+                try:
+                    span = (datetime.fromisoformat(row["end"]) - datetime.fromisoformat(start)).days
+                except ValueError:
+                    span = 0
+                if span < 300:
+                    continue
+            else:
+                continue
             current = by_end.get(row["end"])
             candidate = {
                 "value": row["val"],
                 "unit": unit,
+                "start": start,
                 "end": row.get("end"),
                 "fy": row.get("fy"),
                 "fp": row.get("fp"),
@@ -272,6 +283,69 @@ def fetch_fred_series(series_id="DGS10"):
         "last_date": last["date"],
         "last_value": last["value"],
         "observations": len(rows),
+    }
+
+
+def fetch_yahoo_ev_ebitda(ticker):
+    as_of = utc_now()
+    try:
+        import yfinance as yf
+        info = yf.Ticker(ticker).info or {}
+    except Exception as exc:
+        return {"ticker": ticker, "ok": False, "source": "yfinance", "as_of": as_of, "reason": str(exc)}
+    multiple = info.get("enterpriseToEbitda")
+    ebitda = info.get("ebitda")
+    if multiple is None or ebitda is None or float(ebitda) <= 0 or float(multiple) <= 0:
+        return {
+            "ticker": ticker,
+            "ok": False,
+            "source": "yfinance.enterpriseToEbitda",
+            "as_of": as_of,
+            "reason": "Yahoo enterpriseToEbitda or EBITDA is missing.",
+        }
+    return {
+        "ticker": ticker,
+        "ok": True,
+        "enterprise_to_ebitda": float(multiple),
+        "ebitda": float(ebitda),
+        "enterprise_value": info.get("enterpriseValue"),
+        "source": "yfinance.enterpriseToEbitda",
+        "as_of": as_of,
+    }
+
+
+def fetch_peer_ev_ebitda(ticker, peers, shares, debt, cash):
+    own = fetch_yahoo_ev_ebitda(ticker)
+    peer_rows = []
+    for peer in peers:
+        if peer == ticker:
+            continue
+        row = fetch_yahoo_ev_ebitda(peer)
+        if row.get("ok"):
+            peer_rows.append(row)
+    if not own.get("ok") or not peer_rows or not shares:
+        return {
+            "ok": False,
+            "reason": "Peer EV/EBITDA could not be fetched from Yahoo.",
+            "source": "yfinance.enterpriseToEbitda",
+            "as_of": own.get("as_of"),
+            "peers": peer_rows,
+        }
+    multiples = sorted(row["enterprise_to_ebitda"] for row in peer_rows)
+    mid = multiples[len(multiples) // 2]
+    enterprise = mid * own["ebitda"]
+    equity = enterprise - (debt or 0.0) + (cash or 0.0)
+    price = equity / float(shares)
+    if price <= 0:
+        return {"ok": False, "reason": "Peer EV/EBITDA implied a non-positive equity value.", "source": "yfinance.enterpriseToEbitda", "as_of": own.get("as_of")}
+    return {
+        "ok": True,
+        "price_per_share": price,
+        "peer_median_multiple": mid,
+        "company_ebitda": own["ebitda"],
+        "peers": [{"ticker": row["ticker"], "enterprise_to_ebitda": row["enterprise_to_ebitda"]} for row in peer_rows],
+        "source": "yfinance.enterpriseToEbitda",
+        "as_of": own.get("as_of"),
     }
 
 

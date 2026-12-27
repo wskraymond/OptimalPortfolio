@@ -394,7 +394,7 @@
       " · rebalance " + (port.rebalance_cadence || "n/a") +
       " · size " + (port.rebalance_size_pct == null ? "n/a" : port.rebalance_size_pct + "%") +
       " · buy " + ((port.quarterly_buy_recommendations || []).join(", ") || "none") +
-      " · sell/reduce " + ((port.sell_or_reduce || []).join(", ") || "none")));
+      " · sell/reduce " + ((((pkg.decision_cards || []).filter((c) => c.action === "reduce" || c.action === "remove").map((c) => c.ticker)).join(", ")) || "none")));
     box.appendChild(summary);
 
     const cards = pkg.decision_cards || [];

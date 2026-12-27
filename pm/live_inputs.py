@@ -5,7 +5,8 @@ stay missing; they are not replaced with invented numbers.
 """
 from datetime import date
 
-from pm.growth_valuation import value_stock
+from pm.freedata import fetch_peer_ev_ebitda
+from pm.growth_valuation import classify_ticker, value_stock
 from pm.marketstore import MarketStore
 
 ETF_TICKERS = {"SPY", "QQQ", "GLD", "VOO", "IAU"}
@@ -198,7 +199,23 @@ def growth_inputs_from_store(ticker, price, fundamental, risk_free_pct, series, 
         "fcf_per_unit": _field_value(fields, "fcf_per_unit"),
         "source": (fundamental or {}).get("source"),
         "as_of": (fundamental or {}).get("as_of"),
+        "peer_ev_ebitda": (fundamental or {}).get("peer_ev_ebitda"),
     }
+
+
+def fundamentals_as_of(fundamental, as_of):
+    """Keep only facts filed on or before the paper week."""
+    if not fundamental:
+        return None
+    payload = dict(fundamental)
+    fields = dict(payload.get("fields") or {})
+    for name in ("revenue_fy", "operating_cash_flow_fy", "capex_fy"):
+        item = dict(fields.get(name) or {})
+        rows = [row for row in (item.get("value") or []) if (row.get("filed") or "")[:10] <= as_of]
+        item["value"] = rows
+        fields[name] = item
+    payload["fields"] = fields
+    return payload
 
 
 def historical_cagr(prices, years=3):
@@ -257,7 +274,18 @@ def load_live_bundle(store=None, rules=None):
             valuation["long_term_return_pct"] = cagr
             use_growth = (rules or {}).get("use_growth_valuation", True)
             if ticker not in ETF_TICKERS and use_growth and not (rules or {}).get("use_unreliable_stock_valuation"):
-                growth = value_stock(growth_inputs_from_store(ticker, last, fundamental, rf, series, spy_series))
+                inputs = growth_inputs_from_store(ticker, last, fundamental, rf, series, spy_series)
+                if not inputs.get("peer_ev_ebitda"):
+                    peers = {
+                        "technology": ["AAPL", "MSFT", "GOOGL", "AVGO"],
+                        "retail_consumer": ["CL", "PG", "KO"],
+                        "automobile": ["TSLA", "TM", "GM", "F"],
+                    }.get((classify_ticker(ticker) or {}).get("primary"), [])
+                    try:
+                        inputs["peer_ev_ebitda"] = fetch_peer_ev_ebitda(ticker, peers, inputs.get("shares"), inputs.get("debt"), inputs.get("cash"))
+                    except Exception as exc:
+                        inputs["peer_ev_ebitda"] = {"ok": False, "reason": str(exc), "source": "yfinance.enterpriseToEbitda"}
+                growth = value_stock(inputs)
                 growth["long_term_return_pct"] = cagr
                 growth["diagnostic_zero_growth_fair_value"] = valuation.get("diagnostic_fair_value")
                 store.insert_model_valuation({
@@ -328,6 +356,7 @@ def load_live_bundle(store=None, rules=None):
             },
             "macro": macro,
             "missing": missing,
+            "rules": rules or {},
             "data_source": "cassandra_free_data",
         }
     finally:

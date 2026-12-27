@@ -81,13 +81,28 @@ def classify_ticker(ticker):
     }
 
 
-def _cagr(points):
-    values = [_finite(p.get("value")) for p in points or []]
-    values = [v for v in values if v is not None and v > 0]
-    if len(values) < 2:
+def revenue_cagr(points):
+    rows = []
+    for point in points or []:
+        value = _finite(point.get("value"))
+        end = point.get("end")
+        if value is None or value <= 0 or not end:
+            continue
+        rows.append((str(end)[:10], value))
+    if len(rows) < 2:
         return None
-    years = len(values) - 1
-    return (values[-1] / values[0]) ** (1.0 / years) - 1.0
+    rows.sort()
+    start_date, start_value = rows[0]
+    end_date, end_value = rows[-1]
+    from datetime import date
+    years = (date.fromisoformat(end_date) - date.fromisoformat(start_date)).days / 365.25
+    if years < 0.5:
+        return None
+    return (end_value / start_value) ** (1.0 / years) - 1.0
+
+
+def _cagr(points):
+    return revenue_cagr(points)
 
 
 def _latest(points):
@@ -363,15 +378,21 @@ def value_stock(inputs):
         total_w = sum(weights[key] for key in usable) or 1.0
         combined = sum(models[key]["price_per_share"] * weights[key] for key in usable) / total_w
     confidence = _confidence(inputs, fcf_fy)
+    peer = inputs.get("peer_ev_ebitda")
+    if peer and peer.get("ok") and models.get("fcff_dcf", {}).get("ok"):
+        models["ev_ebitda"] = peer
+        weights["ev_ebitda"] = weights.get("ev_ebitda", 0.0) + 0.20
+        usable = {key: models[key] for key in list(weights) + ["ev_ebitda"] if models.get(key, {}).get("ok")}
+        if usable and not missing:
+            total_w = sum(weights.get(key, 0.0) for key in usable) or 1.0
+            combined = sum(models[key]["price_per_share"] * weights.get(key, 0.0) for key in usable) / total_w
     missing_models = []
     if industry["primary"] == "automobile" and not (models.get("unit_dcf") or {}).get("ok"):
         missing_models.append("unit_volume_and_fcf_per_unit")
-    if industry["primary"] in ("technology", "retail_consumer", "automobile", "general"):
-        missing_models.append("peer_ev_ebitda")
-    # Combined values can be stored and shown, but they are trade inputs only when
-    # the workbook/industry comparison set is complete. Peer multiples are part of
-    # that comparison and are not invented here.
-    reliable = bool(combined and combined > 0 and confidence["label"] != "Low" and not missing and not missing_models)
+    # Peer multiples are used when fetched. A missing peer multiple does not by
+    # itself block a cash-flow valuation that already has its own required inputs.
+    cashflow_ok = bool((models.get("fcff_dcf") or {}).get("ok") or (models.get("residual_income") or {}).get("ok"))
+    reliable = bool(combined and combined > 0 and confidence["label"] != "Low" and not missing and cashflow_ok)
     steady = models.get("steady_business") or {}
     unrealized = {
         "available": False,

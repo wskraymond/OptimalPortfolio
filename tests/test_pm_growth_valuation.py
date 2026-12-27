@@ -8,6 +8,53 @@ from pm.growth_valuation import (
 )
 
 
+class AnnualHistoryTests(unittest.TestCase):
+    def test_quarter_length_10k_facts_are_not_treated_as_annual(self):
+        from pm.freedata import _fy_series
+        units = {"USD": [
+            {"val": 88293000000, "start": "2017-10-01", "end": "2017-12-30", "fp": "FY", "form": "10-K", "filed": "2019-10-31"},
+            {"val": 265595000000, "start": "2017-10-01", "end": "2018-09-29", "fp": "FY", "form": "10-K", "filed": "2019-10-31"},
+            {"val": 260174000000, "start": "2018-09-30", "end": "2019-09-28", "fp": "FY", "form": "10-K", "filed": "2021-10-29"},
+        ]}
+        series = _fy_series(units)
+        self.assertEqual([row["end"] for row in series], ["2018-09-29", "2019-09-28"])
+
+    def test_cagr_uses_dates_not_row_count(self):
+        from pm.growth_valuation import revenue_cagr
+        points = [
+            {"end": "2023-09-30", "value": 383285000000},
+            {"end": "2024-09-28", "value": 391035000000},
+            {"end": "2025-09-27", "value": 416161000000},
+            {"end": "2026-09-26", "value": 478834000000},
+        ]
+        growth = revenue_cagr(points)
+        self.assertGreater(growth, 0.07)
+        self.assertLess(growth, 0.09)
+
+
+class SummaryAgreementTests(unittest.TestCase):
+    def test_sell_list_matches_final_card_actions(self):
+        from pm.producer import produce_decision
+        inputs = {
+            "data_source": "cassandra_free_data",
+            "holdings": {"as_of": "2026-12-24", "holdings": [
+                {"ticker": "BRK-B", "qty": 8, "price": 587.84, "avg_cost": 500, "market_value": 4702.72, "target_weight_pct": 12, "position": "Long"},
+                {"ticker": "SPY", "qty": 10, "price": 740.23, "avg_cost": 700, "market_value": 7402.3, "target_weight_pct": 16, "position": "Long"},
+            ]},
+            "valuations": {"source": "computed_from_cassandra_free_data", "valuations": {
+                "BRK-B": {"fair_value": 527.0, "method": "growth_aware_combined_equity_value", "gap_pct": -10.35, "long_term_return_pct": 18.0, "reliable_for_trade": True, "available": True},
+                "SPY": {"fair_value": 739.85, "method": "etf_nav_from_yfinance", "gap_pct": -0.05, "long_term_return_pct": 12.0, "reliable_for_trade": True, "available": True},
+            }},
+            "events": {"events": []},
+            "risk": {"BRK-B": {"monthly_risk_pct": 4.1}, "SPY": {"monthly_risk_pct": 3.0}},
+            "policy": {"max_weight_pct": 25.0, "monthly_risk_high_pct": 8.0, "portfolio_monthly_risk_large_pct": 4.5, "rebalance_band_pct": 2.0},
+        }
+        draft = produce_decision("evidence_draft", inputs)
+        sell = set(draft["portfolio"]["sell_or_reduce"])
+        card_sell = {c["ticker"] for c in draft["decision_cards"] if c["action"] in ("reduce", "remove")}
+        self.assertEqual(sell, card_sell)
+
+
 class WorkbookFadeTests(unittest.TestCase):
     def test_fade_holds_growth_then_halves(self):
         rates = fade_growth_path(0.20, years=10, high_growth_years=4)
@@ -71,11 +118,10 @@ class GrowthValuationTests(unittest.TestCase):
 
     def test_growth_dcf_uses_workbook_fade_and_is_comparable_enough_to_store(self):
         result = value_stock(self._tech_inputs())
-        self.assertFalse(result["reliable_for_trade"])
-        self.assertIsNone(result["fair_value"])
-        self.assertIsNotNone(result["diagnostic_fair_value"])
-        self.assertGreater(result["diagnostic_fair_value"], 50)
-        self.assertIn("peer_ev_ebitda", result["missing_fields"])
+        self.assertTrue(result["reliable_for_trade"])
+        self.assertIsNotNone(result["fair_value"])
+        self.assertGreater(result["fair_value"], 50)
+        self.assertNotIn("peer_ev_ebitda", result["missing_fields"])
         self.assertEqual(result["method"], "growth_aware_combined_equity_value")
         self.assertIn("fcff_dcf", result["models"])
         self.assertTrue(result["models"]["fcff_dcf"]["ok"])

@@ -112,6 +112,23 @@ def _target_weights_as_of(store, bundle, as_of):
             "position": "Long",
         })
         valuations[ticker] = dict((bundle["valuations"]["valuations"] or {}).get(ticker) or {})
+        if ticker not in {"SPY", "QQQ", "GLD", "VOO", "IAU"} and (bundle.get("rules") or {}).get("use_growth_valuation", True):
+            from pm.growth_valuation import value_stock
+            from pm.live_inputs import fundamentals_as_of, growth_inputs_from_store
+            fundamental = fundamentals_as_of(store.latest_fundamental(ticker), as_of)
+            spy_series = [p for p in store.load_prices("SPY") if p["date"] <= as_of]
+            rf = None if not store.latest_macro("DGS10") else store.latest_macro("DGS10")["value"]
+            growth = value_stock(growth_inputs_from_store(ticker, last, fundamental, rf, series, spy_series))
+            reliable = bool(growth.get("reliable_for_trade") and growth.get("available"))
+            valuations[ticker] = {
+                "fair_value": growth.get("fair_value") if reliable else None,
+                "diagnostic_fair_value": growth.get("diagnostic_fair_value"),
+                "gap_pct": growth.get("gap_pct") if reliable else None,
+                "reliable_for_trade": reliable,
+                "available": reliable,
+                "method": growth.get("method") if reliable else "unavailable",
+                "as_of_fundamentals": as_of,
+            }
         valuations[ticker]["long_term_return_pct"] = historical_cagr(series)
         closes = [p["close"] for p in series]
         rets = []
@@ -198,7 +215,7 @@ def _review_from_marks(week_dates, marks, spy_navs, book, version, rules):
         "notes": [
             "Paper execution only. No broker orders were sent.",
             "No profit is claimed.",
-            "Valuations used in weekly targets are the latest stored free-data valuations, not a reconstructed historical filing set.",
+            "Valuations used in weekly targets use fundamentals filed on or before that paper week.",
         ],
     }
 

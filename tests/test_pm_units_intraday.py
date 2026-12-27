@@ -21,6 +21,25 @@ class TeslaUnitParseTests(unittest.TestCase):
         self.assertEqual(parsed["production"], 464391)
         self.assertEqual(parsed["deliveries"], 486532)
 
+    def test_q4_release_annual_total_is_read_separately_from_the_quarter(self):
+        from pm.units import parse_tesla_annual_totals
+        text = (
+            "Q4 2022 Production Deliveries Total 439,701 405,278 4% "
+            "2022 Production Deliveries Model S/X 71,177 66,705 Model 3/Y 1,298,434 1,247,146 "
+            "Total 1,369,611 1,313,851"
+        )
+        parsed = parse_tesla_annual_totals(text)
+        self.assertEqual(parsed["year"], 2022)
+        self.assertEqual(parsed["production"], 1369611)
+        self.assertEqual(parsed["deliveries"], 1313851)
+
+    def test_quarter_header_is_not_read_as_an_annual_total(self):
+        from pm.units import parse_tesla_annual_totals
+        parsed = parse_tesla_annual_totals(
+            "Q1 2025 Production Deliveries Total 362,615 336,681"
+        )
+        self.assertIsNone(parsed)
+
     def test_broken_total_digits_are_not_stored_as_units(self):
         parsed = parse_tesla_delivery_release("Q2 2022 Production Deliveries Total 258,5 8 0 254,695")
         self.assertIsNone(parsed)
@@ -41,6 +60,17 @@ class ProductionGrowthTests(unittest.TestCase):
         ])
         self.assertLess(growth, 0)
         self.assertGreater(growth, -0.08)
+
+    def test_workbook_growth_average_uses_the_last_four_annual_rates(self):
+        from pm.units import production_growth_average
+        growth = production_growth_average([
+            {"end": "2018-12-31", "value": 254530},
+            {"end": "2019-12-31", "value": 365284},
+            {"end": "2020-12-31", "value": 509737},
+            {"end": "2021-12-31", "value": 930422},
+            {"end": "2022-12-31", "value": 1369611},
+        ])
+        self.assertAlmostEqual(growth, 0.5319788891182194, places=6)
 
 
 class UnitPathTests(unittest.TestCase):
@@ -92,6 +122,13 @@ class UnitPathTests(unittest.TestCase):
         self.assertEqual(unit["fcf_per_unit"], 4000.0)
         self.assertTrue(result["workbook_reconciled"])
         self.assertEqual(result["realizable_growth"]["start_growth"], 0.08)
+
+    def test_unit_path_keeps_negative_workbook_average_without_the_floor(self):
+        inputs = self._auto_inputs()
+        inputs["production_growth"] = -0.053135991446565445
+        result = value_stock(inputs)
+        self.assertAlmostEqual(result["models"]["unit_dcf"]["start_growth"], -0.053135991446565445)
+        self.assertEqual(result["models"]["unit_dcf"]["base_units"], 1654667)
 
     def test_unit_path_without_production_growth_stays_diagnostic(self):
         inputs = self._auto_inputs()

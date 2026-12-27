@@ -350,7 +350,8 @@ def value_stock(inputs):
     raw_growth = revenue_cagr if revenue_cagr is not None else fcf_cagr
     start_growth = None if raw_growth is None else max(-0.02, min(raw_growth, cap))
     unit_growth = _finite(inputs.get("production_growth"))
-    unit_start = None if unit_growth is None else max(-0.02, min(unit_growth, cap))
+    # Workbook B78 is an unfloored average of historical production growth.
+    unit_start = unit_growth
     models = {}
     if wacc_info and (start_growth is not None or unit_start is not None):
         models["unit_dcf"] = _unit_dcf(

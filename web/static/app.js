@@ -556,10 +556,10 @@
       const data = await api("unit_path?refresh=1");
       box.appendChild(el("p", data.summary || "Unit path status unavailable."));
       const table = el("table");
-      fillTable(table, ["Ticker", "Period", "Production units", "Delivery units", "FCF per unit", "Unit fair value", "Status", "Source", "As of"],
+      fillTable(table, ["Ticker", "Latest quarter", "Quarter production", "Quarter deliveries", "Annual base units", "Annual base year", "FCF per unit", "Unit fair value", "Status", "Source", "As of"],
         (data.rows || []).map((row) => ({
-          cells: [row.ticker, row.period_end, row.production, row.deliveries, row.fcf_per_unit, row.unit_fair_value, row.status, row.source, row.as_of],
-        })), { textCols: [0, 1, 6, 7, 8] });
+          cells: [row.ticker, row.period_end, row.production, row.deliveries, row.annual_base_units, row.annual_base_year, row.fcf_per_unit, row.unit_fair_value, row.status, row.source, row.as_of],
+        })), { textCols: [0, 1, 5, 8, 9, 10] });
       box.appendChild(table);
     } catch (e) {
       box.appendChild(el("p", "Unit path failed: " + e.message, "msg error"));

@@ -35,6 +35,30 @@ def parse_tesla_delivery_release(text):
     }
 
 
+def parse_tesla_annual_totals(text):
+    plain = unescape(re.sub(r"<[^>]+>", " ", text or ""))
+    plain = re.sub(r"\s+", " ", plain)
+    headers = [
+        match for match in re.finditer(r"(20\d\d) Production Deliveries", plain)
+        if not re.search(r"Q[1-4]\s+$", plain[max(0, match.start() - 4):match.start()])
+    ]
+    if not headers:
+        return None
+    header = headers[-1]
+    tail = plain[header.end():]
+    total = re.search(r"Total\s+([0-9]{1,3}(?:,[0-9]{3})+)\s+([0-9]{1,3}(?:,[0-9]{3})+)", tail)
+    if not total:
+        return None
+    production = int(total.group(1).replace(",", ""))
+    deliveries = int(total.group(2).replace(",", ""))
+    quarter = parse_tesla_delivery_release(plain)
+    if production < 200000 or deliveries < 200000:
+        return None
+    if quarter and production <= quarter["production"]:
+        return None
+    return {"year": int(header.group(1)), "production": production, "deliveries": deliveries}
+
+
 def _quarter_end(quarter):
     label, year = quarter.split()
     month_day = {"Q1": "03-31", "Q2": "06-30", "Q3": "09-30", "Q4": "12-31"}[label]
@@ -46,12 +70,13 @@ def fetch_tesla_unit_history(max_filings=220):
     submissions = json.loads(_get(f"https://data.sec.gov/submissions/CIK{TESLA_CIK}.json", SEC_HEADERS).decode("utf-8"))
     recent = submissions.get("filings", {}).get("recent", {})
     quarters = {}
+    annuals = {}
     checked = 0
     for i, form in enumerate(recent.get("form") or []):
         if form != "8-K":
             continue
         filed = recent["filingDate"][i]
-        if filed < "2020-01-01" or checked >= max_filings:
+        if filed < "2018-01-01" or checked >= max_filings:
             break
         checked += 1
         accession = recent["accessionNumber"][i].replace("-", "")
@@ -81,6 +106,16 @@ def fetch_tesla_unit_history(max_filings=220):
                 text = _get(url, SEC_HEADERS).decode("utf-8", "replace")
             except Exception:
                 continue
+            annual = parse_tesla_annual_totals(text)
+            if annual:
+                annuals[annual["year"]] = {
+                    "end": f"{annual['year']}-12-31",
+                    "production": annual["production"],
+                    "deliveries": annual["deliveries"],
+                    "filed": filed,
+                    "source": url,
+                    "as_of": as_of,
+                }
             parsed = parse_tesla_delivery_release(text)
             if not parsed:
                 continue
@@ -102,9 +137,28 @@ def fetch_tesla_unit_history(max_filings=220):
         "source": "sec_8k_exhibit_99_1",
         "as_of": as_of,
         "quarters": rows,
-        "production_fy": _annual_sum(rows, "production"),
-        "delivery_fy": _annual_sum(rows, "deliveries"),
+        "production_fy": _prefer_annual(annuals, rows, "production"),
+        "delivery_fy": _prefer_annual(annuals, rows, "deliveries"),
+        "annual_source": "sec_8k_q4_annual_total",
     }
+
+
+def _prefer_annual(annuals, rows, field):
+    summed = {row["end"][:4]: row for row in _annual_sum(rows, field)}
+    out = []
+    years = sorted(set(summed) | {str(year) for year in annuals})
+    for year in years:
+        annual = annuals.get(int(year))
+        if annual:
+            out.append({
+                "end": annual["end"],
+                "value": annual[field],
+                "filed": annual["filed"],
+                "source": annual["source"],
+            })
+        elif year in summed:
+            out.append(summed[year])
+    return out
 
 
 def _annual_sum(rows, field):

@@ -111,6 +111,8 @@ def load_unit_path(refresh=False):
             "production": None if not latest_q else latest_q.get("production"),
             "deliveries": None if not latest_q else latest_q.get("deliveries"),
             "period_end": None if not latest_q else latest_q.get("period_end") or latest_q.get("end"),
+            "annual_base_units": None if not unit.get("ok") else unit.get("base_units"),
+            "annual_base_year": None if not history.get("production_fy") else history["production_fy"][-1]["end"],
             "fcf_per_unit": None if not inputs else inputs.get("fcf_per_unit"),
             "unit_fair_value": None if not unit.get("ok") else round(unit.get("price_per_share"), 4),
             "status": (

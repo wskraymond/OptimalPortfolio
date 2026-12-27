@@ -1,0 +1,260 @@
+"""Daily free-data job: fetch from the web and write into Cassandra.
+
+Schedule example (host cron, once a day after the US close):
+    15 22 * * 1-5 cd /path/to/OptimalPortfolio && OP_CASSANDRA_HOST=127.0.0.1 python3 -m pm.daily_job
+
+The job records source and as-of time. It does not truncate tables, does not
+overwrite unrelated existing rows, and does not log in to Interactive Brokers.
+"""
+import argparse
+import json
+import os
+import sys
+import uuid
+from datetime import date, datetime, timedelta, timezone
+
+from pm.freedata import (
+    fetch_fred_series,
+    fetch_sec_events,
+    fetch_sec_fundamentals,
+    fetch_yahoo_financials_fallback,
+    fetch_yahoo_news,
+    load_sec_ticker_map,
+)
+from pm.marketstore import MarketStore
+from pm.prices import IbHistoricalPriceSource, get_price_source
+
+DEFAULT_TICKERS = ["AAPL", "MSFT", "SPY", "QQQ", "GLD", "BRK-B", "VOO", "CL"]
+ETF_TICKERS = {"SPY", "QQQ", "GLD", "VOO"}
+PAPER_TARGETS = {
+    "AAPL": 16.0,
+    "MSFT": 14.0,
+    "SPY": 16.0,
+    "QQQ": 12.0,
+    "GLD": 12.0,
+    "BRK-B": 12.0,
+    "CL": 10.0,
+    "VOO": 8.0,
+}
+PAPER_QTY = {
+    "AAPL": 20,
+    "MSFT": 12,
+    "SPY": 10,
+    "QQQ": 8,
+    "GLD": 15,
+    "BRK-B": 8,
+    "CL": 12,
+    "VOO": 5,
+}
+
+
+def run_daily_job(tickers=None, years=6, seed_paper_if_empty=False, price_source_name=None):
+    tickers = tickers or DEFAULT_TICKERS
+    started = datetime.now(timezone.utc)
+    job_id = started.strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+    store = MarketStore()
+    source = get_price_source(price_source_name)
+    if isinstance(source, IbHistoricalPriceSource):
+        detail = {"error": "IB historical source is not enabled; no login attempted"}
+        store.record_job(job_id, started, datetime.now(timezone.utc), "blocked", detail)
+        store.close()
+        return {"job_id": job_id, "status": "blocked", "detail": detail}
+
+    end = date.today()
+    start = end - timedelta(days=int(years * 365) + 10)
+    report = {
+        "job_id": job_id,
+        "price_source": source.name,
+        "tickers": tickers,
+        "prices": {},
+        "dividends": {},
+        "fundamentals": {},
+        "events": {},
+        "news": {},
+        "macro": None,
+        "paper_portfolio": None,
+        "missing": [],
+        "errors": [],
+    }
+
+    try:
+        mapping = {}
+        try:
+            mapping = load_sec_ticker_map()
+        except Exception as exc:
+            report["errors"].append({"step": "sec_ticker_map", "error": str(exc)})
+            report["missing"].append("sec_ticker_map")
+
+        try:
+            fred = fetch_fred_series("DGS10")
+            store.insert_macro(fred)
+            report["macro"] = {"series": "DGS10", "date": fred["last_date"], "value": fred["last_value"], "source": "fred"}
+        except Exception as exc:
+            report["errors"].append({"step": "fred_dgs10", "error": str(exc)})
+            report["missing"].append("fred_dgs10")
+
+        for ticker in tickers:
+            store.ensure_stock(ticker)
+            try:
+                fetched = source.fetch_daily(ticker, start, end)
+                inserted = updated = skipped = 0
+                for bar in fetched["bars"]:
+                    result = store.upsert_daily_price(bar, name=ticker)
+                    if result == "inserted":
+                        inserted += 1
+                    elif result == "updated":
+                        updated += 1
+                    else:
+                        skipped += 1
+                div_ins = 0
+                for div in fetched.get("dividends") or []:
+                    if store.upsert_dividend(div) == "inserted":
+                        div_ins += 1
+                report["prices"][ticker] = {
+                    "bars": len(fetched["bars"]),
+                    "inserted": inserted,
+                    "updated": updated,
+                    "skipped": skipped,
+                    "source": fetched["source"],
+                    "as_of": fetched["as_of"],
+                    "first": fetched["bars"][0]["date"].isoformat(),
+                    "last": fetched["bars"][-1]["date"].isoformat(),
+                    "last_close": fetched["bars"][-1]["close"],
+                }
+                report["dividends"][ticker] = {"inserted": div_ins, "source": fetched["source"]}
+                store.record_provenance("daily_price", ticker, fetched["source"], datetime.fromisoformat(fetched["as_of"]), report["prices"][ticker])
+            except Exception as exc:
+                report["errors"].append({"step": "prices", "ticker": ticker, "error": str(exc)})
+                report["missing"].append(f"prices:{ticker}")
+
+            if ticker in ETF_TICKERS:
+                report["fundamentals"][ticker] = {
+                    "source": None,
+                    "missing_fields": ["sec_companyfacts_not_applicable_to_etf"],
+                    "note": "No free SEC company-facts valuation inputs for this ETF in this job.",
+                }
+                report["missing"].append(f"etf_fundamentals:{ticker}")
+            else:
+                cik_row = mapping.get(ticker.replace("-", ".").upper()) or mapping.get(ticker.upper())
+                if ticker == "BRK-B":
+                    cik_row = mapping.get("BRK-B") or mapping.get("BRK.B")
+                if not cik_row:
+                    report["fundamentals"][ticker] = {"missing_fields": ["sec_cik"], "source": None}
+                    report["missing"].append(f"sec_cik:{ticker}")
+                    fallback = fetch_yahoo_financials_fallback(ticker)
+                    report["fundamentals"][ticker]["yahoo_fallback"] = fallback
+                else:
+                    try:
+                        fundamentals = fetch_sec_fundamentals(ticker, cik_row["cik"])
+                        store.insert_fundamental(fundamentals)
+                        report["fundamentals"][ticker] = {
+                            "source": fundamentals["source"],
+                            "as_of": fundamentals["as_of"],
+                            "missing_fields": fundamentals["missing_fields"],
+                            "entity": fundamentals.get("entity"),
+                        }
+                    except Exception as exc:
+                        report["errors"].append({"step": "fundamentals", "ticker": ticker, "error": str(exc)})
+                        report["missing"].append(f"fundamentals:{ticker}")
+                    try:
+                        events = fetch_sec_events(ticker, cik_row["cik"])
+                        for event in events:
+                            store.insert_event(event)
+                        report["events"][ticker] = {"count": len(events), "source": "sec_submissions"}
+                    except Exception as exc:
+                        report["errors"].append({"step": "events", "ticker": ticker, "error": str(exc)})
+                        report["missing"].append(f"events:{ticker}")
+
+            if ticker in ETF_TICKERS:
+                try:
+                    import yfinance as yf
+                    info = yf.Ticker(ticker).info or {}
+                    expense = info.get("netExpenseRatio")
+                    if expense is None:
+                        report["missing"].append(f"expense_ratio:{ticker}")
+                    else:
+                        existing = store.session.execute("SELECT ticker FROM fund WHERE ticker=%s", (ticker,)).one()
+                        if existing:
+                            report.setdefault("expense_ratios", {})[ticker] = {"status": "skipped_existing", "source": "yfinance"}
+                        else:
+                            now = datetime.now(timezone.utc)
+                            store.session.execute(
+                                "INSERT INTO fund (ticker, expense_ratio, created_at, updated_at) VALUES (%s,%s,%s,%s)",
+                                (ticker, float(expense), now, now),
+                            )
+                            store.record_provenance("expense_ratio", ticker, "yfinance", now, {"expense_ratio": float(expense)})
+                            report.setdefault("expense_ratios", {})[ticker] = {
+                                "status": "inserted",
+                                "expense_ratio": float(expense),
+                                "source": "yfinance",
+                                "as_of": now.isoformat(),
+                            }
+                except Exception as exc:
+                    report["errors"].append({"step": "expense_ratio", "ticker": ticker, "error": str(exc)})
+                    report["missing"].append(f"expense_ratio:{ticker}")
+
+            try:
+                news = fetch_yahoo_news(ticker)
+                for item in news:
+                    store.insert_news(item)
+                report["news"][ticker] = {"count": len(news), "source": "yahoo_news_search"}
+            except Exception as exc:
+                report["errors"].append({"step": "news", "ticker": ticker, "error": str(exc)})
+                report["missing"].append(f"news:{ticker}")
+
+        if seed_paper_if_empty:
+            holdings = []
+            for ticker, qty in PAPER_QTY.items():
+                last = store.latest_close(ticker)
+                if not last:
+                    report["missing"].append(f"paper_price:{ticker}")
+                    continue
+                price = float(last["close"])
+                holdings.append({
+                    "ticker": ticker,
+                    "qty": qty,
+                    "price": price,
+                    "avg_cost": price,
+                    "market_value": price * qty,
+                    "target_weight": PAPER_TARGETS[ticker],
+                    "account_id": "PAPER-CLOUD",
+                })
+            report["paper_portfolio"] = store.seed_paper_portfolio_if_empty(holdings)
+            report["paper_portfolio"]["note"] = (
+                "Paper holdings were inserted only because the Portfolio table was empty. "
+                "Existing holdings were not overwritten. This is not a live account."
+            )
+
+        status = "ok" if not report["errors"] else "partial"
+        store.record_job(job_id, started, datetime.now(timezone.utc), status, report)
+        report["status"] = status
+        report["cassandra"] = store.status()
+        return report
+    finally:
+        store.close()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Fetch free market data into Cassandra.")
+    parser.add_argument("--tickers", default=",".join(DEFAULT_TICKERS))
+    parser.add_argument("--years", type=int, default=6)
+    parser.add_argument("--seed-paper-if-empty", action="store_true")
+    parser.add_argument("--price-source", default=os.environ.get("OP_PRICE_SOURCE", "yahoo"))
+    parser.add_argument("--print-cron", action="store_true")
+    args = parser.parse_args(argv)
+    if args.print_cron:
+        print("15 22 * * 1-5 cd $PWD && OP_CASSANDRA_HOST=${OP_CASSANDRA_HOST:-127.0.0.1} python3 -m pm.daily_job --seed-paper-if-empty")
+        return 0
+    tickers = [t.strip() for t in args.tickers.split(",") if t.strip()]
+    report = run_daily_job(
+        tickers=tickers,
+        years=args.years,
+        seed_paper_if_empty=args.seed_paper_if_empty,
+        price_source_name=args.price_source,
+    )
+    print(json.dumps(report, indent=2, default=str))
+    return 0 if report.get("status") in ("ok", "partial") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

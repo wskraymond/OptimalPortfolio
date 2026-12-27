@@ -1,0 +1,14 @@
+{
+  "max_weight_pct": 25.0,
+  "monthly_risk_high_pct": 8.0,
+  "portfolio_monthly_risk_large_pct": 4.5,
+  "rebalance_band_pct": 2.0,
+  "weight_sum_tolerance": 0.5,
+  "sample_rules": [
+    "remove if a sample event marks the thesis broken",
+    "reduce if overweight versus target and the name is overvalued or monthly risk is high",
+    "buy if underweight, sample valuation is above price, long-term return is positive, and monthly risk is not high",
+    "otherwise hold",
+    "rebalance quarterly if max weight drift is at least 5 points or a thesis changed; half-yearly if drift is at least 3 points; otherwise yearly"
+  ]
+}

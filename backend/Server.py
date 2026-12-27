@@ -11,11 +11,16 @@ import subprocess
 import os
 from flask import request
 import math
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
 
 app = Flask(__name__)
 CORS(app)
 socketio = SocketIO(app, cors_allowed_origins="*")
-store_host = 'host.docker.internal'
+store_host = os.environ.get('OP_CASSANDRA_HOST', 'host.docker.internal')
 store = Store(hosts=[store_host], keyspace='store')
 
 # Global analyzer instance
@@ -56,6 +61,69 @@ def update_input():
         return jsonify({"status": "success", "updated": {"Ticker": ticker, "Input": new_input}})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@app.get("/api/data_status")
+def data_status():
+    try:
+        from pm.marketstore import MarketStore
+        market = MarketStore(host=store_host)
+        status = market.status()
+        market.close()
+        status["backend"] = "connected"
+        status["cassandra"] = "connected"
+        return jsonify(status)
+    except Exception as e:
+        return jsonify({"backend": "connected", "cassandra": "error", "error": str(e)}), 503
+
+
+@app.get("/api/fundamentals")
+def fundamentals():
+    try:
+        from pm.marketstore import MarketStore
+        market = MarketStore(host=store_host)
+        tickers = request.args.get("tickers", "")
+        wanted = [t.strip() for t in tickers.split(",") if t.strip()] or [r["ticker"] for r in market.load_portfolio()]
+        rows = {t: market.latest_fundamental(t) for t in wanted}
+        market.close()
+        return jsonify(rows)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 503
+
+
+@app.post("/api/pm/run")
+def pm_run():
+    try:
+        from pm.loop import run_decision_job
+        body = request.get_json(silent=True) or {}
+        scenario = body.get("scenario") or "live"
+        runs_dir = os.environ.get("OP_PM_RUNS_DIR") or os.path.join(ROOT, "pm", "runs")
+        result = run_decision_job(scenario=scenario, runs_dir=runs_dir)
+        return jsonify({
+            "run_id": result["run_id"],
+            "scenario": result["scenario"],
+            "terminal_state": result["terminal_state"],
+            "attempts": result["attempts"],
+            "verified_version": result["verified_version"],
+            "package": result["package"],
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.get("/api/pm/latest")
+def pm_latest():
+    try:
+        from pm.loop import load_run
+        from pm.store import list_runs
+        runs_dir = os.environ.get("OP_PM_RUNS_DIR") or os.path.join(ROOT, "pm", "runs")
+        runs = list_runs(runs_dir)
+        if not runs:
+            return jsonify({"run": None})
+        loaded = load_run(runs_dir, runs[0]["run_id"])
+        return jsonify(loaded)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 
 @app.get("/api/positions")
@@ -158,7 +226,7 @@ def betas():
         "alpha": portfolio_alpha
     }
 
-    return jsonify(tickers)
+    return jsonify(_json_safe(tickers))
 
 
 
@@ -169,6 +237,17 @@ def tangent():
     alloc.preload()
     alloc.optimize()
     return jsonify(alloc.get_allocation())
+
+def _json_safe(value):
+    """Browsers reject bare NaN/Inf in JSON. Convert those values to null."""
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return None
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
 
 def _calculate_risk_metrics(weights_dict, alloc:Allocation, portfolio_value, benchmark="VOO"):
     """Helper function to calculate risk metrics for given weights"""
@@ -243,10 +322,10 @@ def risk():
     current_metrics = _calculate_risk_metrics(weights_dict, alloc, portfolio_value, benchmark=benchmark)
     target_metrics = _calculate_risk_metrics(target_weights_dict, alloc, portfolio_value, benchmark=benchmark)
 
-    return jsonify({
+    return jsonify(_json_safe({
         "current": current_metrics,
         "target": target_metrics
-    })
+    }))
 
 @app.post("/api/update_params")
 def update_params():

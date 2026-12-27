@@ -1,0 +1,12 @@
+{
+  "source": "sample",
+  "approved": false,
+  "note": "CL valuation is omitted on purpose so the run must block rather than invent a fair value.",
+  "valuations": {
+    "AAPL": {"fair_value": 214.0, "method": "sample_fcf_dcf", "long_term_return_pct": 11.5},
+    "QQQ": {"fair_value": 438.0, "method": "sample_index_blend", "long_term_return_pct": 8.0},
+    "GLD": {"fair_value": 176.0, "method": "sample_real_asset", "long_term_return_pct": 4.0},
+    "SPY": {"fair_value": 512.0, "method": "sample_index_blend", "long_term_return_pct": 8.5},
+    "BRK": {"fair_value": 418.0, "method": "sample_residual_income", "long_term_return_pct": 9.0}
+  }
+}

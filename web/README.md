@@ -12,6 +12,18 @@ python web/make_credentials.py          # creates secrets outside the repo (defa
 python web/app.py                      # http://127.0.0.1:8080
 ```
 
+The dashboard talks only to this web app. The web app forwards `/api/*` and Socket.IO to the backend. Start Cassandra and the backend first:
+
+```bash
+export OP_CASSANDRA_HOST=127.0.0.1
+python3 -m pm.daily_job --seed-paper-if-empty
+PYTHONPATH=src:backend:twsapi_macunix/IBJts/source/pythonclient:. python backend/Server.py
+```
+
+The daily job fetches free Yahoo historical prices, Yahoo news, SEC company facts and filings, and the FRED 10-year yield, then writes them into Cassandra with source and as-of time. It can be scheduled with `python3 -m pm.daily_job --print-cron`. Interactive Brokers is not used. A later IB feed may supply historical prices only.
+
+The Decisions tab runs the portfolio-manager harness against that Cassandra data.
+
 Login name defaults to `raymond`. The generated password is in
 `$OP_WEB_SECRETS_DIR/login_password` (mode 600). `python web/make_credentials.py --rotate` changes it.
 

@@ -1,0 +1,13 @@
+{
+  "as_of": "2026-12-15",
+  "currency": "USD",
+  "label": "Sample holdings for the decision-slice demo. Not a live account.",
+  "holdings": [
+    {"ticker": "AAPL", "qty": 40, "price": 190.0, "avg_cost": 150.0, "market_value": 7600.0, "target_weight_pct": 18.0, "position": "Long"},
+    {"ticker": "QQQ", "qty": 20, "price": 450.0, "avg_cost": 380.0, "market_value": 9000.0, "target_weight_pct": 20.0, "position": "Long"},
+    {"ticker": "GLD", "qty": 30, "price": 180.0, "avg_cost": 170.0, "market_value": 5400.0, "target_weight_pct": 15.0, "position": "Long"},
+    {"ticker": "SPY", "qty": 15, "price": 500.0, "avg_cost": 430.0, "market_value": 7500.0, "target_weight_pct": 22.0, "position": "Long"},
+    {"ticker": "CL", "qty": 25, "price": 160.0, "avg_cost": 155.0, "market_value": 4000.0, "target_weight_pct": 12.0, "position": "Long"},
+    {"ticker": "BRK", "qty": 10, "price": 400.0, "avg_cost": 360.0, "market_value": 4000.0, "target_weight_pct": 13.0, "position": "Long"}
+  ]
+}

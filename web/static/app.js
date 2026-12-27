@@ -338,10 +338,128 @@
     });
   }
 
+  // ------------------------------------------------------------ Decisions tab
+  function renderDataStatus(status) {
+    const box = $("pm-data-status");
+    box.replaceChildren();
+    if (!status) {
+      box.appendChild(el("p", "No data status.", "msg err"));
+      return;
+    }
+    const table = el("table");
+    const rows = [
+      ["Backend", status.backend || "unknown"],
+      ["Cassandra", status.cassandra || "unknown"],
+      ["Cassandra host", status.cassandra_host || ""],
+      ["Daily price rows", status.daily_price_rows],
+      ["Portfolio rows", status.portfolio_rows],
+      ["Fundamental rows", status.fundamental_rows],
+      ["Event rows", status.event_rows],
+      ["News rows", status.news_rows],
+      ["Price tickers", (status.price_tickers || []).join(", ")],
+      ["Last data job", status.last_job ? (status.last_job.job_id + " · " + status.last_job.status + " · " + status.last_job.finished_at) : "none"],
+    ].map((pair) => ({ cells: pair }));
+    fillTable(table, ["Item", "Value"], rows, { textCols: [0, 1] });
+    box.appendChild(table);
+  }
+
+  async function refreshDataStatus() {
+    try {
+      const status = await api("data_status");
+      renderDataStatus(status);
+      setMsg("pm-status", "Backend connected to Cassandra. Price tickers: " + ((status.price_tickers || []).join(", ") || "none"));
+    } catch (e) {
+      setMsg("pm-status", "Data status failed: " + e.message, true);
+    }
+  }
+
+  function renderDecision(run) {
+    const box = $("pm-result");
+    box.replaceChildren();
+    if (!run || !run.package) {
+      box.appendChild(el("p", "No decision run yet.", "muted"));
+      return;
+    }
+    const pkg = run.package;
+    const summary = el("div", null, "decision-summary");
+    summary.appendChild(el("p", "Run " + run.run_id + " · scenario " + (run.scenario || pkg.scenario) + " · terminal state " + pkg.terminal_state));
+    summary.appendChild(el("p", "Artifact version " + (pkg.artifact_version || run.verified_version || "") + " · data source " + (pkg.data_source || "")));
+    const port = pkg.portfolio || {};
+    summary.appendChild(el("p", "Current risk large: " + String(port.current_risk_large) +
+      " · rebalance " + (port.rebalance_cadence || "n/a") +
+      " · size " + (port.rebalance_size_pct == null ? "n/a" : port.rebalance_size_pct + "%") +
+      " · sell/reduce " + ((port.sell_or_reduce || []).join(", ") || "none")));
+    box.appendChild(summary);
+
+    const cards = pkg.decision_cards || [];
+    const table = el("table");
+    fillTable(table, ["Ticker", "Action", "Current %", "Suggested %", "Price", "Fair value", "Method", "Monthly risk %", "Thesis changed", "Rationale"],
+      cards.map((c) => ({
+        cells: [
+          c.ticker, c.action, c.current_weight_pct, c.suggested_weight_pct, c.price,
+          c.valuation && c.valuation.fair_value != null ? c.valuation.fair_value : (c.valuation && c.valuation.reason) || "",
+          c.valuation && c.valuation.method || "",
+          c.monthly_risk_pct, String(c.thesis_changed), c.rationale || "",
+        ],
+      })), { textCols: [0, 1, 6, 9] });
+    box.appendChild(el("h3", "Decision cards"));
+    const wrap = el("div", null, "scroll");
+    wrap.appendChild(table);
+    box.appendChild(wrap);
+
+    box.appendChild(el("h3", "Checks"));
+    const checks = el("ul");
+    (pkg.checks || []).forEach((chk) => {
+      checks.appendChild(el("li", (chk.passed ? "PASS " : "FAIL ") + chk.name + " · version " + chk.artifact_version + " · " + (chk.detail || "")));
+    });
+    box.appendChild(checks);
+
+    box.appendChild(el("h3", "Caveats"));
+    const caveats = el("ul");
+    (pkg.caveats || []).forEach((c) => caveats.appendChild(el("li", c)));
+    box.appendChild(caveats);
+
+    if ((pkg.unresolved_defects || []).length) {
+      box.appendChild(el("h3", "Unresolved defects"));
+      const defs = el("ul");
+      pkg.unresolved_defects.forEach((d) => defs.appendChild(el("li", (d.code || "") + ": " + (d.message || JSON.stringify(d)))));
+      box.appendChild(defs);
+    }
+
+    if (run.trace && run.trace.length) {
+      box.appendChild(el("h3", "Trace"));
+      const pre = el("pre", run.trace.map((t) => t.event + " " + JSON.stringify(t.data || {})).join("\n"));
+      box.appendChild(pre);
+    }
+  }
+
+  async function runDecision() {
+    setMsg("pm-status", "Running decision job…");
+    $("pm-run").disabled = true;
+    try {
+      const result = await api("pm/run", { method: "POST", body: JSON.stringify({ scenario: $("pm-scenario").value }) });
+      const latest = await api("pm/latest");
+      renderDecision(latest.run_id ? latest : { run_id: result.run_id, scenario: result.scenario, package: result.package, verified_version: result.verified_version, trace: [] });
+      setMsg("pm-status", "Decision finished: " + result.terminal_state);
+    } catch (e) {
+      setMsg("pm-status", "Decision run failed: " + e.message, true);
+    } finally {
+      $("pm-run").disabled = false;
+    }
+  }
+
+  function setupDecisions() {
+    $("pm-refresh-status").addEventListener("click", refreshDataStatus);
+    $("pm-run").addEventListener("click", runDecision);
+    refreshDataStatus();
+    api("pm/latest").then((latest) => { if (latest && latest.package) renderDecision(latest); }).catch(() => {});
+  }
+
   // ------------------------------------------------------------ start
   setupAllocationControls();
   setupAnalyzer();
   setupConfig();
+  setupDecisions();
   $("beta-refresh").addEventListener("click", refreshAll);
   $("cov-refresh").addEventListener("click", refreshAll);
   connectSocket();

@@ -395,8 +395,8 @@ def dashboard():
 
 # ---------------------------------------------------------------- backend API proxy
 backend_http = requests.Session()
-GET_ENDPOINTS = {"positions", "covariance", "betas", "tangent", "risk"}
-POST_ENDPOINTS = {"update_input", "update_params"}
+GET_ENDPOINTS = {"positions", "covariance", "betas", "tangent", "risk", "data_status", "fundamentals", "pm/latest"}
+POST_ENDPOINTS = {"update_input", "update_params", "pm/run"}
 
 
 def _proxy(method, endpoint):
@@ -423,14 +423,14 @@ def _proxy(method, endpoint):
     return resp
 
 
-@app.get("/api/<endpoint>")
+@app.get("/api/<path:endpoint>")
 def api_get(endpoint):
     if endpoint not in GET_ENDPOINTS:
         abort(404)
     return _proxy("GET", endpoint)
 
 
-@app.post("/api/<endpoint>")
+@app.post("/api/<path:endpoint>")
 def api_post(endpoint):
     if endpoint not in POST_ENDPOINTS:
         abort(404)

@@ -561,6 +561,17 @@
           cells: [row.ticker, row.period_end, row.production, row.deliveries, row.annual_base_units, row.annual_base_year, row.fcf_per_unit, row.unit_fair_value, row.status, row.source, row.as_of],
         })), { textCols: [0, 1, 5, 8, 9, 10] });
       box.appendChild(table);
+      const recon = data.workbook_reconciliation || {};
+      const live = data.live_window || {};
+      box.appendChild(el("p", "Workbook inputs: growth " + recon.workbook_growth +
+        " · WACC " + recon.wacc +
+        " · reproduced V65 " + recon.reproduced_v65 +
+        " · cached V65 " + recon.cached_v65 +
+        " · WACC cap applied " + String(recon.wacc_cap_applied)));
+      box.appendChild(el("p", "Live sourced window: growth " + live.production_growth +
+        " · WACC " + live.wacc +
+        " · beta " + live.beta +
+        " · risk-free " + live.risk_free));
     } catch (e) {
       box.appendChild(el("p", "Unit path failed: " + e.message, "msg error"));
     }

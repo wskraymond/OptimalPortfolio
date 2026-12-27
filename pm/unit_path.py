@@ -132,6 +132,22 @@ def load_unit_path(refresh=False):
             + ", ".join(missing)
             + ". Tesla units come from SEC 8-K delivery exhibits. Units were not invented."
         )
-        return {"summary": summary, "rows": rows, "tesla_valuation": valuation}
+        from pm.workbook_check import reconcile_workbook
+        workbook = reconcile_workbook()
+        live_wacc = ((valuation or {}).get("wacc") or {})
+        return {
+            "summary": summary,
+            "rows": rows,
+            "tesla_valuation": valuation,
+            "workbook_reconciliation": workbook,
+            "live_window": {
+                "label": "live sourced window",
+                "production_growth": None if not inputs else inputs.get("production_growth"),
+                "wacc": live_wacc.get("wacc"),
+                "beta": live_wacc.get("beta"),
+                "risk_free": live_wacc.get("risk_free"),
+                "equity_premium": live_wacc.get("erp"),
+            },
+        }
     finally:
         store.close()

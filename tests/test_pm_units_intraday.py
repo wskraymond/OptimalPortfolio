@@ -139,6 +139,46 @@ class UnitPathTests(unittest.TestCase):
         self.assertFalse(result["workbook_reconciled"])
 
 
+class WorkbookReconciliationTests(unittest.TestCase):
+    def test_workbook_window_and_v65_match_cached_cells(self):
+        from pm.workbook_check import reconcile_workbook
+        result = reconcile_workbook()
+        self.assertAlmostEqual(result["workbook_growth"], 0.5319788891182194, places=6)
+        self.assertAlmostEqual(result["reproduced_v65"], 167.8720777326098, places=4)
+        self.assertAlmostEqual(result["cached_v65"], 167.8720777326098, places=4)
+        self.assertEqual(result["label"], "workbook inputs")
+        self.assertFalse(result["wacc_cap_applied"])
+
+    def test_live_wacc_is_not_capped_at_18_percent(self):
+        from pm.growth_valuation import value_stock
+        inputs = {
+            "ticker": "TSLA",
+            "price": 393.52,
+            "risk_free_pct": 5.02,
+            "beta": 2.1353286284360182,
+            "revenue_fy": [
+                {"end": "2023-12-31", "value": 96773000000},
+                {"end": "2024-12-31", "value": 97690000000},
+                {"end": "2025-12-31", "value": 94827000000},
+            ],
+            "operating_cash_flow_fy": [{"end": "2025-12-31", "value": 14747000000}],
+            "capex_fy": [{"end": "2025-12-31", "value": 8527000000}],
+            "cash": 45447000000,
+            "debt": 7956000000,
+            "shares": 3952757946,
+            "unit_volume_fy": [{"end": "2025-12-31", "value": 1654667}],
+            "fcf_per_unit": 3801.656226373348,
+            "production_growth": 0.17839426766892752,
+        }
+        result = value_stock(inputs)
+        self.assertGreater(result["wacc"]["wacc"], 0.17)
+        self.assertLess(result["wacc"]["wacc"], 0.18)
+        high = dict(inputs)
+        high["beta"] = 3.0
+        high_result = value_stock(high)
+        self.assertGreater(high_result["wacc"]["wacc"], 0.18)
+
+
 class IntradayRiskTests(unittest.TestCase):
     def test_intraday_risk_uses_intraday_bars_and_rejects_daily_closes(self):
         from pm.intraday import intraday_risk_from_bars

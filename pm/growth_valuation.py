@@ -133,7 +133,6 @@ def _wacc(inputs, industry):
     if beta is None:
         beta = 1.0
         missing.append("beta_defaulted_to_1")
-    beta = max(0.4, min(beta, 2.5))
     cost_equity = rf + beta * WORKBOOK_ERP
     debt = _finite(inputs.get("debt")) or 0.0
     equity_mkt = None
@@ -151,7 +150,6 @@ def _wacc(inputs, industry):
     else:
         wacc = cost_equity
         weight_e, weight_d = 1.0, 0.0
-    wacc = max(0.06, min(wacc, 0.18))
     return {
         "wacc": wacc,
         "cost_of_equity": cost_equity,

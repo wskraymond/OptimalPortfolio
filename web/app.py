@@ -395,14 +395,16 @@ def dashboard():
 
 # ---------------------------------------------------------------- backend API proxy
 backend_http = requests.Session()
-GET_ENDPOINTS = {"positions", "covariance", "betas", "tangent", "tangent_detail", "risk", "data_status", "fundamentals", "pm/latest", "pm/paper/latest"}
+GET_ENDPOINTS = {"positions", "covariance", "betas", "tangent", "tangent_detail", "risk", "data_status", "fundamentals", "pm/latest", "pm/paper/latest", "unit_path", "intraday_risk"}
 POST_ENDPOINTS = {"update_input", "update_params", "pm/run", "pm/paper/run"}
 
 
 def _proxy(method, endpoint):
     try:
         if method == "GET":
-            r = backend_http.get(f"{BACKEND_URL}/api/{endpoint}", timeout=180)
+            query = request.query_string.decode("utf-8")
+            url = f"{BACKEND_URL}/api/{endpoint}" + (("?" + query) if query else "")
+            r = backend_http.get(url, timeout=180)
         else:
             body = request.get_json(silent=True)
             if not isinstance(body, dict):

@@ -142,6 +142,24 @@ def pm_paper_latest():
         return jsonify({"error": str(e)}), 500
 
 
+@app.get("/api/unit_path")
+def unit_path():
+    try:
+        from pm.unit_path import load_unit_path
+        return jsonify(load_unit_path(refresh=request.args.get("refresh") == "1"))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.get("/api/intraday_risk")
+def intraday_risk():
+    try:
+        from pm.intraday_view import load_intraday_risk
+        return jsonify(load_intraday_risk(refresh=request.args.get("refresh", "1") != "0"))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.get("/api/pm/latest")
 def pm_latest():
     try:

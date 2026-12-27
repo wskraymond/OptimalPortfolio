@@ -349,9 +349,18 @@ def value_stock(inputs):
     cap = GROWTH_CAP.get(industry["primary"], 0.12)
     raw_growth = revenue_cagr if revenue_cagr is not None else fcf_cagr
     start_growth = None if raw_growth is None else max(-0.02, min(raw_growth, cap))
+    unit_growth = _finite(inputs.get("production_growth"))
+    unit_start = None if unit_growth is None else max(-0.02, min(unit_growth, cap))
     models = {}
-    if wacc_info and start_growth is not None:
-        models["unit_dcf"] = _unit_dcf(inputs, start_growth, wacc_info["wacc"], wacc_info["terminal_growth"])
+    if wacc_info and (start_growth is not None or unit_start is not None):
+        models["unit_dcf"] = _unit_dcf(
+            inputs,
+            unit_start if unit_start is not None else start_growth,
+            wacc_info["wacc"],
+            wacc_info["terminal_growth"],
+        )
+        if start_growth is None:
+            start_growth = unit_start
         if industry["primary"] != "finance":
             models["fcff_dcf"] = _dcf_from_base(
                 base_fcf, start_growth, wacc_info["wacc"], wacc_info["terminal_growth"],
@@ -400,7 +409,8 @@ def value_stock(inputs):
     # that workbook path, so it stays diagnostic and cannot drive a sell.
     # This is a method-reconciliation rule, not a price-gap threshold.
     finance_ok = industry["primary"] == "finance" and bool((models.get("residual_income") or {}).get("ok"))
-    reconciled = (not require_reconciliation) or workbook_unit_ok or finance_ok
+    production_growth_ok = _finite(inputs.get("production_growth")) is not None
+    reconciled = (not require_reconciliation) or (workbook_unit_ok and production_growth_ok) or finance_ok
     reliable = bool(combined and combined > 0 and confidence["label"] != "Low" and not missing and cashflow_ok and reconciled)
     steady = models.get("steady_business") or {}
     unrealized = {
@@ -422,7 +432,8 @@ def value_stock(inputs):
         "realizable_growth": {
             "revenue_cagr": revenue_cagr,
             "fcf_cagr": fcf_cagr,
-            "start_growth": start_growth,
+            "start_growth": unit_start if (models.get("unit_dcf") or {}).get("ok") and unit_start is not None else start_growth,
+            "production_growth": unit_growth,
             "cap": cap,
             "fade": "Hold starting growth for four years, then halve it each year, as in the workbook.",
         },

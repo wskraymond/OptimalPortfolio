@@ -118,6 +118,28 @@ class MarketStore:
             ) WITH CLUSTERING ORDER BY (as_of DESC)
             """,
             """
+            CREATE TABLE IF NOT EXISTS unit_observation (
+                ticker text,
+                period_end text,
+                production double,
+                deliveries double,
+                source text,
+                as_of timestamp,
+                filed text,
+                PRIMARY KEY (ticker, period_end)
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS intraday_bar (
+                ticker text,
+                ts timestamp,
+                close double,
+                source text,
+                as_of timestamp,
+                PRIMARY KEY (ticker, ts)
+            )
+            """,
+            """
             CREATE TABLE IF NOT EXISTS data_provenance (
                 dataset text,
                 ticker text,
@@ -367,7 +389,10 @@ class MarketStore:
             "SELECT payload FROM model_valuation WHERE ticker=%s LIMIT 1",
             (ticker,),
         ).one()
-        return json.loads(row.payload) if row else None
+        if not row:
+            return None
+        payload = json.loads(row.payload)
+        return payload.get("payload") or payload
 
     def latest_fundamental(self, ticker):
         row = self.session.execute(
@@ -393,6 +418,57 @@ class MarketStore:
             return None
         row = sorted(rows, key=lambda r: r.obs_date)[-1]
         return {"date": row.obs_date, "value": row.value, "source": row.source, "as_of": str(row.as_of)}
+
+    def insert_unit_observation(self, row):
+        as_of = datetime.fromisoformat(row["as_of"]) if isinstance(row.get("as_of"), str) else (row.get("as_of") or utcnow())
+        self.session.execute(
+            "INSERT INTO unit_observation (ticker, period_end, production, deliveries, source, as_of, filed) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+            (row["ticker"], row["period_end"], row.get("production"), row.get("deliveries"), row.get("source"), as_of, row.get("filed")),
+        )
+        self.record_provenance("unit_observation", row["ticker"], row.get("source"), as_of, {
+            "period_end": row["period_end"],
+            "production": row.get("production"),
+            "deliveries": row.get("deliveries"),
+        })
+
+    def clear_unit_observations(self, ticker):
+        self.session.execute("DELETE FROM unit_observation WHERE ticker=%s", (ticker,))
+
+    def load_unit_observations(self, ticker):
+        rows = self.session.execute(
+            "SELECT period_end, production, deliveries, source, as_of, filed FROM unit_observation WHERE ticker=%s",
+            (ticker,),
+        )
+        out = [dict(r._asdict()) for r in rows]
+        out.sort(key=lambda item: item["period_end"])
+        for item in out:
+            item["as_of"] = str(item.get("as_of"))
+        return out
+
+    def insert_intraday_bar(self, bar):
+        ts = datetime.fromisoformat(bar["ts"]) if isinstance(bar.get("ts"), str) else bar["ts"]
+        as_of = datetime.fromisoformat(bar["as_of"]) if isinstance(bar.get("as_of"), str) else (bar.get("as_of") or utcnow())
+        self.session.execute(
+            "INSERT INTO intraday_bar (ticker, ts, close, source, as_of) VALUES (%s,%s,%s,%s,%s)",
+            (bar["ticker"], ts, bar["close"], bar.get("source"), as_of),
+        )
+
+    def load_intraday_bars(self, ticker):
+        rows = self.session.execute(
+            "SELECT ts, close, source, as_of FROM intraday_bar WHERE ticker=%s",
+            (ticker,),
+        )
+        out = []
+        for row in rows:
+            out.append({
+                "ticker": ticker,
+                "ts": row.ts.isoformat() if hasattr(row.ts, "isoformat") else str(row.ts),
+                "close": row.close,
+                "source": row.source,
+                "as_of": str(row.as_of),
+            })
+        out.sort(key=lambda item: item["ts"])
+        return out
 
     def status(self):
         prices = self.session.execute("SELECT COUNT(*) FROM dailyprice").one()[0]

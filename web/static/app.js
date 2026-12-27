@@ -543,6 +543,46 @@
     refreshDataStatus();
     api("pm/latest").then((latest) => { if (latest && latest.package) renderDecision(latest); }).catch(() => {});
     api("pm/paper/latest").then((history) => renderPaper(history)).catch(() => {});
+    refreshUnitPath();
+    refreshIntradayRisk();
+  }
+
+  async function refreshUnitPath() {
+    const box = $("pm-units");
+    if (!box) return;
+    box.replaceChildren();
+    box.appendChild(el("h3", "Workbook unit path"));
+    try {
+      const data = await api("unit_path?refresh=1");
+      box.appendChild(el("p", data.summary || "Unit path status unavailable."));
+      const table = el("table");
+      fillTable(table, ["Ticker", "Period", "Production units", "Delivery units", "FCF per unit", "Unit fair value", "Status", "Source", "As of"],
+        (data.rows || []).map((row) => ({
+          cells: [row.ticker, row.period_end, row.production, row.deliveries, row.fcf_per_unit, row.unit_fair_value, row.status, row.source, row.as_of],
+        })), { textCols: [0, 1, 6, 7, 8] });
+      box.appendChild(table);
+    } catch (e) {
+      box.appendChild(el("p", "Unit path failed: " + e.message, "msg error"));
+    }
+  }
+
+  async function refreshIntradayRisk() {
+    const box = $("pm-intraday");
+    if (!box) return;
+    box.replaceChildren();
+    box.appendChild(el("h3", "Intraday risk"));
+    box.appendChild(el("p", "Separate from daily risk. Uses free 5-minute bars, not daily closes.", "muted"));
+    try {
+      const data = await api("intraday_risk?refresh=1");
+      const table = el("table");
+      fillTable(table, ["Ticker", "Bars", "Last intraday", "Realized vol %", "Session move %", "Source", "As of"],
+        (data.rows || []).map((row) => ({
+          cells: [row.ticker, row.bar_count, row.last_close, row.realized_vol_pct, row.session_move_pct, row.source, row.as_of || row.reason],
+        })), { textCols: [0, 5, 6] });
+      box.appendChild(table);
+    } catch (e) {
+      box.appendChild(el("p", "Intraday risk failed: " + e.message, "msg error"));
+    }
   }
 
   // ------------------------------------------------------------ start

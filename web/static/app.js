@@ -486,6 +486,12 @@
           " · SPY return " + review.after.market_return +
           " · SPY Sharpe " + review.after.market_sharpe));
       }
+      if (review.candidate) {
+        box.appendChild(el("p", "Candidate " + review.candidate.platform_version +
+          " · paper return " + review.candidate.paper_return +
+          " · paper Sharpe " + review.candidate.paper_sharpe +
+          " · worse than previous " + String(review.regressed_versus_previous)));
+      }
       if (review.improvement && review.improvement.cause) {
         box.appendChild(el("p", "Diagnosed cause: " + review.improvement.cause));
         if (review.improvement.applied_change) {

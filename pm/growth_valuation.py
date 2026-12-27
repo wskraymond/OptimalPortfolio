@@ -392,7 +392,16 @@ def value_stock(inputs):
     # Peer multiples are used when fetched. A missing peer multiple does not by
     # itself block a cash-flow valuation that already has its own required inputs.
     cashflow_ok = bool((models.get("fcff_dcf") or {}).get("ok") or (models.get("residual_income") or {}).get("ok"))
-    reliable = bool(combined and combined > 0 and confidence["label"] != "Low" and not missing and cashflow_ok)
+    workbook_unit_ok = bool((models.get("unit_dcf") or {}).get("ok"))
+    require_reconciliation = inputs.get("require_workbook_reconciliation", True)
+    # Workbook B78 is the average of historical production-unit growth, and the
+    # Tesla DCF grows units times free cash flow per unit. A complete cash-flow
+    # model that substitutes historical revenue CAGR has not been reconciled with
+    # that workbook path, so it stays diagnostic and cannot drive a sell.
+    # This is a method-reconciliation rule, not a price-gap threshold.
+    finance_ok = industry["primary"] == "finance" and bool((models.get("residual_income") or {}).get("ok"))
+    reconciled = (not require_reconciliation) or workbook_unit_ok or finance_ok
+    reliable = bool(combined and combined > 0 and confidence["label"] != "Low" and not missing and cashflow_ok and reconciled)
     steady = models.get("steady_business") or {}
     unrealized = {
         "available": False,
@@ -440,10 +449,13 @@ def value_stock(inputs):
         "as_of": inputs.get("as_of"),
         "approved": False,
         "reason": None if reliable else (
+            "Cash-flow model is complete, but starting growth is historical revenue CAGR rather than the workbook production-growth average in sheet/MyValuation.xlsx B78, and production units plus free cash flow per unit are missing. The gap is not reconciled with the workbook, so the fair value stays diagnostic and is not a sell signal."
+            if cashflow_ok and combined and not reconciled else
             "Growth-aware valuation is diagnostic only because these inputs are missing: " + ", ".join(missing + missing_models)
             if (missing or missing_models) else
             "Growth-aware valuation did not produce a reliable combined equity value."
         ),
+        "workbook_reconciled": reconciled,
     }
     if industry["primary"] == "automobile" and not (models.get("unit_dcf") or {}).get("ok"):
         result["unit_dcf_missing"] = models["unit_dcf"]["reason"]

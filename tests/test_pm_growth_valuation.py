@@ -118,10 +118,12 @@ class GrowthValuationTests(unittest.TestCase):
 
     def test_growth_dcf_uses_workbook_fade_and_is_comparable_enough_to_store(self):
         result = value_stock(self._tech_inputs())
-        self.assertTrue(result["reliable_for_trade"])
-        self.assertIsNotNone(result["fair_value"])
-        self.assertGreater(result["fair_value"], 50)
+        self.assertFalse(result["reliable_for_trade"])
+        self.assertIsNone(result["fair_value"])
+        self.assertIsNotNone(result["diagnostic_fair_value"])
+        self.assertGreater(result["diagnostic_fair_value"], 50)
         self.assertNotIn("peer_ev_ebitda", result["missing_fields"])
+        self.assertIn("workbook", (result.get("reason") or "").lower())
         self.assertEqual(result["method"], "growth_aware_combined_equity_value")
         self.assertIn("fcff_dcf", result["models"])
         self.assertTrue(result["models"]["fcff_dcf"]["ok"])
@@ -131,6 +133,17 @@ class GrowthValuationTests(unittest.TestCase):
         self.assertIn("confidence", result)
         self.assertIn("unrealized_potential", result)
         self.assertEqual(result["industry"]["primary"], "technology")
+
+    def test_complete_cashflow_model_is_not_a_sell_input_without_workbook_growth_source(self):
+        inputs = self._tech_inputs()
+        inputs["price"] = 345.67
+        result = value_stock(inputs)
+        self.assertTrue(result["models"]["fcff_dcf"]["ok"])
+        self.assertIsNotNone(result["diagnostic_fair_value"])
+        self.assertLess(result["diagnostic_fair_value"], inputs["price"])
+        self.assertFalse(result["reliable_for_trade"])
+        self.assertIsNone(result["fair_value"])
+        self.assertIn("production", (result.get("reason") or "").lower())
 
     def test_extreme_roe_does_not_enter_the_combined_value(self):
         inputs = self._tech_inputs()

@@ -37,6 +37,13 @@ IMPROVED_RULES = {
 GROWTH_RULES = {
     "use_unreliable_stock_valuation": False,
     "use_growth_valuation": True,
+    "require_workbook_reconciliation": True,
+    "weekly_step": 0.5,
+}
+REGRESSED_RULES = {
+    "use_unreliable_stock_valuation": False,
+    "use_growth_valuation": True,
+    "require_workbook_reconciliation": False,
     "weekly_step": 0.5,
 }
 
@@ -118,7 +125,9 @@ def _target_weights_as_of(store, bundle, as_of):
             fundamental = fundamentals_as_of(store.latest_fundamental(ticker), as_of)
             spy_series = [p for p in store.load_prices("SPY") if p["date"] <= as_of]
             rf = None if not store.latest_macro("DGS10") else store.latest_macro("DGS10")["value"]
-            growth = value_stock(growth_inputs_from_store(ticker, last, fundamental, rf, series, spy_series))
+            inputs = growth_inputs_from_store(ticker, last, fundamental, rf, series, spy_series)
+            inputs["require_workbook_reconciliation"] = (bundle.get("rules") or {}).get("require_workbook_reconciliation", True)
+            growth = value_stock(inputs)
             reliable = bool(growth.get("reliable_for_trade") and growth.get("available"))
             valuations[ticker] = {
                 "fair_value": growth.get("fair_value") if reliable else None,
@@ -271,6 +280,59 @@ def run_paper_quarter(store, version, weeks=13):
     return {"bundle": bundle, "book": book, "marks": marks, "review": review, "week_dates": week_dates}
 
 
+def next_version_id(version_id):
+    text = str(version_id or "platform-0.0.0")
+    parts = text.split(".")
+    if len(parts) >= 3 and parts[-2].isdigit():
+        parts[-2] = str(int(parts[-2]) + 1)
+        parts[-1] = "0"
+        return ".".join(parts)
+    return text + ".1"
+
+
+def version_is_worse(candidate_review, previous_review):
+    cand_ret = candidate_review.get("paper_return")
+    prev_ret = previous_review.get("paper_return")
+    cand_sharpe = candidate_review.get("paper_sharpe")
+    prev_sharpe = previous_review.get("paper_sharpe")
+    worse_return = cand_ret is not None and prev_ret is not None and cand_ret < prev_ret
+    worse_sharpe = cand_sharpe is not None and prev_sharpe is not None and cand_sharpe < prev_sharpe
+    return bool(worse_return or worse_sharpe)
+
+
+def choose_active_version(previous, previous_review, candidate, candidate_review):
+    if version_is_worse(candidate_review, previous_review):
+        restored = {
+            "version_id": next_version_id(previous.get("version_id")),
+            "previous": previous.get("version_id"),
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "rules": dict(previous.get("rules") or {}),
+            "notes": "Restored the previous rule set after the candidate version was worse.",
+        }
+        return {
+            "regressed": True,
+            "restored": True,
+            "version": restored,
+            "cause": (
+                "The new platform version was worse than the previous one: "
+                f"paper return {candidate_review.get('paper_return')} versus {previous_review.get('paper_return')}, "
+                f"Sharpe {candidate_review.get('paper_sharpe')} versus {previous_review.get('paper_sharpe')}."
+            ),
+            "applied_change": "Restore the previous rule set and save it under a new version id.",
+        }
+    kept = dict(candidate)
+    if kept.get("version_id") == previous.get("version_id") or kept.get("rules") != previous.get("rules"):
+        kept["version_id"] = next_version_id(previous.get("version_id"))
+        kept["previous"] = previous.get("version_id")
+    return {
+        "regressed": False,
+        "restored": False,
+        "version": kept,
+        "cause": "The new platform version was not worse than the previous one.",
+        "applied_change": None,
+    }
+
+
 def diagnose_and_improve(review, version, unreliable_stock_tickers=None):
     rules = dict(version.get("rules") or LEGACY_RULES)
     unreliable = list(unreliable_stock_tickers or review.get("unreliable_stock_tickers") or [])
@@ -344,51 +406,58 @@ def run_operating_loop(weeks=13, store=None):
         ensure_paper_tables(store)
         clear_paper_history(store)
         version = current_version()
-        # Reproduce the lagging quarter with the rules that used unreliable fair values,
-        # then apply the diagnosed change and rerun. No person has to approve this.
-        baseline_version = {
-            "version_id": "platform-0.2.0",
-            "rules": dict(IMPROVED_RULES),
-            "notes": "Paper quarter after unreliable zero-growth fair values were removed as trade signals.",
+        previous_version = {
+            "version_id": "platform-0.3.0",
+            "rules": dict(GROWTH_RULES),
+            "notes": "Previous accepted rules: growth valuation stays diagnostic unless reconciled with the workbook.",
         }
-        before = run_paper_quarter(store, baseline_version, weeks=weeks)
-        before_review = before["review"]
-        improvement = None
-        after = before
-        after_version = baseline_version
-        growth_bundle = load_live_bundle(store, rules=GROWTH_RULES)
-        usable = [
-            ticker
-            for ticker, val in (growth_bundle["valuations"]["valuations"] or {}).items()
-            if ticker not in {"SPY", "QQQ", "GLD", "VOO", "IAU"} and (val or {}).get("reliable_for_trade")
-        ]
-        if usable:
-            improvement = {
-                "changed": True,
-                "cause": "A growth-aware workbook fade valuation is now available for " + ", ".join(usable) + ".",
-                "applied_change": "Set use_growth_valuation to true and use the combined equity value only when it is reliable.",
-                "human_wait": False,
-                "usable_tickers": usable,
-                "version": {
-                    "version_id": "platform-0.3.0",
-                    "previous": "platform-0.2.0",
-                    "created_at": datetime.now(timezone.utc).isoformat(),
-                    "rules": dict(GROWTH_RULES),
-                    "notes": "Use growth-aware stock valuation as a trade input only when reliable.",
-                },
-            }
-            after_version = improvement["version"]
-            _persist_version(store, after_version)
+        candidate_version = {
+            "version_id": "platform-0.3.0",
+            "previous": "platform-0.3.0",
+            "rules": dict(REGRESSED_RULES),
+            "notes": "Candidate that treated a complete cash-flow model as a trade input.",
+        }
+        previous = run_paper_quarter(store, previous_version, weeks=weeks)
+        previous_review = previous["review"]
+        candidate = run_paper_quarter(store, candidate_version, weeks=weeks)
+        candidate_review = candidate["review"]
+        choice = choose_active_version(previous_version, previous_review, candidate_version, candidate_review)
+        after_version = choice["version"]
+        _persist_version(store, after_version)
+        if choice["restored"]:
             after = run_paper_quarter(store, after_version, weeks=weeks)
+        else:
+            after = candidate
+        improvement = {
+            "changed": True,
+            "cause": choice["cause"],
+            "applied_change": choice["applied_change"],
+            "human_wait": False,
+            "regressed": choice["regressed"],
+            "restored": choice["restored"],
+            "version": after_version,
+            "candidate": {
+                "platform_version": candidate_version["version_id"],
+                "paper_return": candidate_review.get("paper_return"),
+                "paper_sharpe": candidate_review.get("paper_sharpe"),
+            },
+        }
         review = dict(after["review"])
         review["before"] = {
-            "platform_version": baseline_version["version_id"],
-            "paper_return": before_review.get("paper_return"),
-            "paper_sharpe": before_review.get("paper_sharpe"),
-            "market_return": before_review.get("market_return"),
-            "market_sharpe": before_review.get("market_sharpe"),
-            "fill_count": before_review.get("fill_count"),
-            "first_targets": before_review.get("first_targets"),
+            "platform_version": previous_version["version_id"],
+            "paper_return": previous_review.get("paper_return"),
+            "paper_sharpe": previous_review.get("paper_sharpe"),
+            "market_return": previous_review.get("market_return"),
+            "market_sharpe": previous_review.get("market_sharpe"),
+            "fill_count": previous_review.get("fill_count"),
+            "first_targets": previous_review.get("first_targets"),
+        }
+        review["candidate"] = {
+            "platform_version": candidate_version["version_id"],
+            "paper_return": candidate_review.get("paper_return"),
+            "paper_sharpe": candidate_review.get("paper_sharpe"),
+            "market_return": candidate_review.get("market_return"),
+            "market_sharpe": candidate_review.get("market_sharpe"),
         }
         review["after"] = {
             "platform_version": after_version["version_id"],
@@ -400,14 +469,15 @@ def run_operating_loop(weeks=13, store=None):
             "first_targets": after["review"].get("first_targets"),
         }
         review["improvement"] = improvement
-        review["improvement_triggered"] = bool(before_review.get("improvement_triggered"))
+        review["improvement_triggered"] = bool(choice["regressed"] or previous_review.get("improvement_triggered"))
+        review["regressed_versus_previous"] = choice["regressed"]
         persist_paper_state(store, after["book"], after["marks"], [review], after_version["version_id"])
         return {
             "version": after_version,
             "fills": after["book"].fills,
             "marks": after["marks"],
             "review": review,
-            "before_review": before_review,
+            "before_review": previous_review,
             "history": load_paper_history(store),
         }
     finally:

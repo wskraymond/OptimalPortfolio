@@ -285,6 +285,7 @@ def load_live_bundle(store=None, rules=None):
                         inputs["peer_ev_ebitda"] = fetch_peer_ev_ebitda(ticker, peers, inputs.get("shares"), inputs.get("debt"), inputs.get("cash"))
                     except Exception as exc:
                         inputs["peer_ev_ebitda"] = {"ok": False, "reason": str(exc), "source": "yfinance.enterpriseToEbitda"}
+                inputs["require_workbook_reconciliation"] = (rules or {}).get("require_workbook_reconciliation", True)
                 growth = value_stock(inputs)
                 growth["long_term_return_pct"] = cagr
                 growth["diagnostic_zero_growth_fair_value"] = valuation.get("diagnostic_fair_value")

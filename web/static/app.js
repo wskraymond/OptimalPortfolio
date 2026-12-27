@@ -545,8 +545,30 @@
     refreshDataStatus();
     api("pm/latest").then((latest) => { if (latest && latest.package) renderDecision(latest); }).catch(() => {});
     api("pm/paper/latest").then((history) => renderPaper(history)).catch(() => {});
+    refreshDebtStatus();
     refreshUnitPath();
     refreshIntradayRisk();
+  }
+
+  async function refreshDebtStatus() {
+    const box = $("pm-debt");
+    if (!box) return;
+    box.replaceChildren();
+    box.appendChild(el("h3", "BRK-B debt"));
+    try {
+      const data = await api("fundamentals?tickers=BRK-B");
+      const row = data["BRK-B"] || {};
+      const fields = row.fields || {};
+      const debt = fields.debt;
+      const search = fields.debt_search || {};
+      box.appendChild(el("p", "Stored debt " + (debt && debt.value != null ? debt.value : "missing") +
+        " · source " + (row.source || "") +
+        " · as of " + (row.as_of || "") +
+        " · residual income uses debt " + String(search.residual_income_uses_debt)));
+      if (search.reason) box.appendChild(el("p", search.reason, "muted"));
+    } catch (e) {
+      box.appendChild(el("p", "Debt status failed: " + e.message, "msg error"));
+    }
   }
 
   async function refreshUnitPath() {

@@ -178,6 +178,22 @@ def fetch_sec_fundamentals(ticker, cik):
     fields["capex_fy"] = {"value": capex_fy, "concept": capex_name}
     optional = {"marketable_securities", "revenue_fy", "operating_cash_flow_fy", "capex_fy", "eps_diluted_latest_any_period"}
     missing = [name for name, value in fields.items() if value is None and name not in optional]
+    debt_concepts = [
+        "LongTermDebt",
+        "LongTermDebtNoncurrent",
+        "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+    ]
+    fields["debt_search"] = {
+        "value": None if fields.get("debt") is None else fields["debt"].get("value"),
+        "suitable": fields.get("debt") is not None,
+        "concepts_checked": debt_concepts,
+        "residual_income_uses_debt": False,
+        "reason": (
+            None if fields.get("debt") is not None else
+            "No annual USD debt figure matching the code debt concepts was present. Residual income uses equity, net income, shares, and cost of equity, and does not use debt."
+        ),
+        "source": "sec_companyfacts",
+    }
     return {
         "ticker": ticker,
         "cik": int(cik),

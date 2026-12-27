@@ -122,9 +122,11 @@ def produce_decision(strategy, inputs, previous=None, work_order=None):
         if thesis_broken:
             action = "remove"
             rationale.append("Sample event marks the thesis broken.")
-        elif val is None or monthly is None or val.get("fair_value") is None:
+        elif val is None or monthly is None or (
+            val.get("reliable_for_trade") is False or (val.get("fair_value") is None and live)
+        ):
             action = "hold"
-            rationale.append("Required evidence is missing; no fair value was invented.")
+            rationale.append("Valuation is missing or not reliable, so it was not used as a sell signal.")
         else:
             fair = float(val["fair_value"])
             gap = (fair - price) / price * 100.0
@@ -154,6 +156,7 @@ def produce_decision(strategy, inputs, previous=None, work_order=None):
             "price": price,
             "valuation": None if val is None else {
                 "fair_value": val.get("fair_value"),
+                "diagnostic_fair_value": val.get("diagnostic_fair_value"),
                 "method": val.get("method"),
                 "gap_pct": None if val.get("fair_value") is None else round((float(val["fair_value"]) - price) / price * 100.0, 2),
                 "long_term_return_pct": val.get("long_term_return_pct"),
@@ -161,6 +164,11 @@ def produce_decision(strategy, inputs, previous=None, work_order=None):
                 "source": val.get("source") or inputs.get("data_source") or "sample",
                 "as_of": val.get("as_of"),
                 "approved": False,
+                "reliable_for_trade": (
+                    bool(val.get("reliable_for_trade"))
+                    if val.get("reliable_for_trade") is not None
+                    else val.get("fair_value") is not None
+                ),
             },
             "monthly_risk_pct": monthly,
             "thesis_changed": thesis_changed,
@@ -220,11 +228,11 @@ def _apply_live_weights(cards, current, risk, max_weight, high_risk, band):
         val = card.get("valuation") or {}
         monthly = card.get("monthly_risk_pct")
         ltr = val.get("long_term_return_pct")
-        gap = val.get("gap_pct")
+        gap = val.get("gap_pct") if val.get("reliable_for_trade") else None
         score = 0.0
         reasons = []
         if gap is None:
-            reasons.append("valuation unavailable, so no valuation gap was used")
+            reasons.append("valuation unavailable or not reliable, so no valuation gap was used")
         else:
             score += float(gap)
             reasons.append(f"valuation gap {float(gap):.2f}%")
@@ -252,7 +260,7 @@ def _apply_live_weights(cards, current, risk, max_weight, high_risk, band):
         card["suggested_weight_pct"] = suggested[ticker]
         monthly = card.get("monthly_risk_pct")
         val = card.get("valuation") or {}
-        gap = val.get("gap_pct")
+        gap = val.get("gap_pct") if val.get("reliable_for_trade") else None
         ltr = val.get("long_term_return_pct")
         overweight = current[ticker] > suggested[ticker] + band
         underweight = current[ticker] < suggested[ticker] - band
@@ -265,7 +273,7 @@ def _apply_live_weights(cards, current, risk, max_weight, high_risk, band):
             why = "Suggested weight is above the current weight"
         elif overweight or (gap is not None and gap < -10 and current[ticker] > suggested[ticker]):
             card["action"] = "reduce"
-            why = "Suggested weight is below the current weight"
+            why = "Suggested weight is below the current weight. Unreliable valuation was not used as the sell signal" if gap is None else "Suggested weight is below the current weight"
         elif underweight and risky:
             card["action"] = "hold"
             why = "Suggested weight is higher, but monthly risk is high so the name is held rather than bought"

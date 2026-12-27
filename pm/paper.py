@@ -94,13 +94,52 @@ class PaperBook:
 
 
 def latest_prices_as_of(store, tickers, as_of):
+    """Return Cassandra closes on or before as_of. Mark-to-market uses these closes."""
     prices = {}
     for ticker in tickers:
+        close_row = None
+        if hasattr(store, "load_close"):
+            close_row = store.load_close(ticker, as_of)
+        if close_row and close_row.get("close") is not None:
+            prices[ticker] = float(close_row["close"])
+            continue
         series = store.load_prices(ticker)
         eligible = [row for row in series if row["date"] <= as_of]
         if eligible:
             prices[ticker] = float(eligible[-1]["close"])
     return prices
+
+
+def mark_book_from_cassandra(store, book, as_of):
+    """Mark the paper book using the closing price stored in Cassandra."""
+    holdings_prices = {}
+    close_meta = {}
+    for ticker in book.positions:
+        row = store.load_close(ticker, as_of) if hasattr(store, "load_close") else None
+        provenance = store.load_price_provenance(ticker, as_of) if hasattr(store, "load_price_provenance") else None
+        if row is None:
+            series = store.load_prices(ticker) if hasattr(store, "load_prices") else []
+            eligible = [item for item in series if item["date"] <= as_of]
+            if eligible:
+                last = eligible[-1]
+                row = {"ticker": ticker, "date": last["date"], "close": last["close"]}
+                if hasattr(store, "load_price_provenance"):
+                    provenance = store.load_price_provenance(ticker, last["date"])
+        if row and row.get("close") is not None:
+            holdings_prices[ticker] = float(row["close"])
+            close_meta[ticker] = {
+                "close_date": row.get("date"),
+                "close_source": None if not provenance else provenance.get("source"),
+                "close_as_of": None if not provenance else provenance.get("as_of"),
+            }
+    snap = book.snapshot(holdings_prices, as_of)
+    snap["price_source"] = "cassandra_daily_close"
+    for holding in snap["holdings"]:
+        meta = close_meta.get(holding["ticker"]) or {}
+        holding["close_date"] = meta.get("close_date")
+        holding["close_source"] = meta.get("close_source")
+        holding["close_as_of"] = meta.get("close_as_of")
+    return snap
 
 
 def persist_paper_state(store, book, marks, reviews, version):
@@ -187,6 +226,13 @@ def ensure_paper_tables(store):
     ]
     for stmt in statements:
         store.session.execute(stmt)
+
+
+def clear_paper_history(store):
+    ensure_paper_tables(store)
+    store.session.execute("DELETE FROM paper_fill WHERE account_id=%s", ("PAPER-VM",))
+    store.session.execute("DELETE FROM paper_mark WHERE account_id=%s", ("PAPER-VM",))
+    store.session.execute("DELETE FROM paper_review WHERE account_id=%s", ("PAPER-VM",))
 
 
 def load_paper_history(store):

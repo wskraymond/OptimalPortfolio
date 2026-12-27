@@ -39,9 +39,11 @@ If a quarter lags the market too much, that is a trigger to improve the platform
 Interactive Brokers login is not allowed here. The second loop therefore runs as **paper execution** against real Cassandra prices.
 
 - Paper fills are stored with price, quantity, and time.
-- Mark-to-market P&L is computed from those fills and later Cassandra closes.
+- Mark-to-market P&L is computed from those fills and the closing price stored in Cassandra for that date.
+- The virtual manager writes daily closes and other non-IB fields through narrow Cassandra tools. Each write records source and as-of time and does not overwrite unrelated rows. IB, when connected later, supplies historical stock prices only.
 - A quarterly review compares paper P&L and Sharpe with the market benchmark.
-- If the quarter lags, the review writes a platform-improvement record and a new version id. No person has to approve that record for the loop to continue.
+- If the quarter lags, the review records the diagnosed cause, applies a bounded rule change, saves a new platform version, and reruns the paper quarter on that version. No person has to approve that change for the loop to continue.
+- Stock fair values from zero-growth EPS capitalization are diagnostic only. They are not used as sell signals.
 - No real broker orders are sent.
 - Historical prices currently come from the free Yahoo path. `pm.prices.IbHistoricalPriceSource` is the later plug-in point for IB historical prices only.
 
@@ -52,5 +54,6 @@ The scheduled daily job does not seed paper holdings over an existing book.
 - Live broker execution
 - IB historical prices
 - Intraday risk
-- A full autonomous rewrite of the platform after an improvement trigger
+- A growth-aware stock valuation model comparable to market price
+- Historical as-of fundamentals for each paper week
 - Human-free promotion of a new platform version into production

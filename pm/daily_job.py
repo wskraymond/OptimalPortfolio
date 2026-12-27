@@ -25,6 +25,7 @@ from pm.freedata import (
 )
 from pm.marketstore import MarketStore
 from pm.prices import IbHistoricalPriceSource, get_price_source
+from pm.vm_tools import VirtualManagerTools
 
 DEFAULT_TICKERS = ["AAPL", "MSFT", "SPY", "QQQ", "GLD", "BRK-B", "VOO", "CL"]
 ETF_TICKERS = {"SPY", "QQQ", "GLD", "VOO"}
@@ -110,8 +111,18 @@ def run_daily_job(tickers=None, years=6, seed_paper_if_empty=False, price_source
             try:
                 fetched = source.fetch_daily(ticker, start, end)
                 inserted = updated = skipped = 0
+                tools = VirtualManagerTools(store)
                 for bar in fetched["bars"]:
-                    result = store.upsert_daily_price(bar, name=ticker)
+                    written = tools.call("write_daily_close", {
+                        "ticker": ticker,
+                        "date": bar["date"].isoformat() if hasattr(bar["date"], "isoformat") else str(bar["date"]),
+                        "close": bar["close"],
+                        "high": bar.get("high"),
+                        "low": bar.get("low"),
+                        "source": bar.get("source") or fetched["source"],
+                        "as_of": bar.get("as_of") or fetched["as_of"],
+                    })
+                    result = written["status"]
                     if result == "inserted":
                         inserted += 1
                     elif result == "updated":

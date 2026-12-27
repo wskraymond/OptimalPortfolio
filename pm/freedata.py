@@ -35,12 +35,14 @@ def load_sec_ticker_map():
     return mapping
 
 
-def _latest_fact(units_map, prefer_forms=("10-K", "10-Q", "20-F", "40-F")):
+def _latest_fact(units_map, prefer_forms=("10-K", "10-Q", "20-F", "40-F"), prefer_fp=None):
     best = None
     for unit, rows in (units_map or {}).items():
         for row in rows or []:
             form = row.get("form")
             if prefer_forms and form not in prefer_forms:
+                continue
+            if prefer_fp and row.get("fp") not in prefer_fp:
                 continue
             if row.get("val") is None or not row.get("end"):
                 continue
@@ -74,7 +76,9 @@ def fetch_sec_fundamentals(ticker, cik):
         return _latest_fact(item.get("units") or {}, prefer_forms=())
 
     fields = {
-        "eps_diluted": gaap("EarningsPerShareDiluted"),
+        "eps_diluted": _latest_fact((usgaap.get("EarningsPerShareDiluted") or {}).get("units") or {}, prefer_fp=("FY",))
+        or gaap("EarningsPerShareDiluted"),
+        "eps_diluted_latest_any_period": gaap("EarningsPerShareDiluted"),
         "net_income": gaap("NetIncomeLoss"),
         "equity": gaap("StockholdersEquity"),
         "assets": gaap("Assets"),

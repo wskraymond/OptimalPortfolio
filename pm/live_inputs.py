@@ -17,7 +17,8 @@ def _field_value(fields, name):
     return item.get("value")
 
 
-def compute_valuation(ticker, price, fundamental, risk_free_pct):
+def compute_valuation(ticker, price, fundamental, risk_free_pct, rules=None):
+    rules = rules or {}
     if ticker in ETF_TICKERS:
         nav = None
         source = None
@@ -30,6 +31,7 @@ def compute_valuation(ticker, price, fundamental, risk_free_pct):
         if nav is None:
             return {
                 "available": False,
+                "reliable_for_trade": False,
                 "reason": "ETF NAV was not available from yfinance.info.navPrice. Yahoo chart metadata has no NAV field.",
                 "source": source,
                 "tried": ["yfinance.info.navPrice", "yahoo_chart_meta"],
@@ -38,6 +40,7 @@ def compute_valuation(ticker, price, fundamental, risk_free_pct):
         nav = float(nav)
         return {
             "available": True,
+            "reliable_for_trade": True,
             "fair_value": round(nav, 4),
             "method": "etf_nav_from_yfinance",
             "inputs": {"nav": nav, "price": price},
@@ -78,25 +81,63 @@ def compute_valuation(ticker, price, fundamental, risk_free_pct):
             "approved": False,
         }
     eps = float(eps)
+    eps_fp = (fields.get("eps_diluted") or {}).get("fp")
     # Earnings capitalization using FRED 10y plus a stated 4.5% equity premium.
-    # This is a model output from real inputs, not an approved appraisal.
+    # This is a zero-growth model: fair P/E = 1 / cap_rate. It is not comparable
+    # to a market price that embeds growth, and a quarterly EPS must not be
+    # capitalized as if it were annual.
     rf = float(risk_free_pct) / 100.0
     premium = 0.045
     cap_rate = max(rf + premium, 0.06)
     fair = eps / cap_rate
+    implied_pe = round(1.0 / cap_rate, 2)
+    market_pe = round(float(price) / eps, 2) if price and eps else None
+    period_ok = eps_fp in (None, "FY") or (fields.get("eps_diluted") or {}).get("source") == "yfinance.trailingEps"
+    reason = (
+        f"Zero-growth capitalization fair value {fair:.2f} uses EPS {eps} and cap rate {cap_rate:.4f}, "
+        f"which implies P/E {implied_pe}. Market P/E is {market_pe}. "
+        f"EPS period is {eps_fp or 'trailing'}. This figure is not comparable to market price and is not a sell signal."
+    )
+    if not period_ok:
+        reason = (
+            f"EPS {eps} is period {eps_fp}, not annual. Capitalizing a quarterly or year-to-date EPS "
+            f"understates annual earnings. Diagnostic fair value {fair:.2f} is not a sell signal."
+        )
+    inputs = {
+        "eps_diluted": eps,
+        "eps_fp": eps_fp,
+        "risk_free_pct": risk_free_pct,
+        "equity_premium": premium,
+        "cap_rate": cap_rate,
+        "implied_fair_pe": implied_pe,
+        "market_pe": market_pe,
+        "price": price,
+        "eps_end": (fields.get("eps_diluted") or {}).get("end"),
+    }
+    if rules.get("use_unreliable_stock_valuation"):
+        return {
+            "available": True,
+            "reliable_for_trade": True,
+            "fair_value": round(fair, 4),
+            "diagnostic_fair_value": round(fair, 4),
+            "method": "eps_capitalized_with_fred_dgs10_plus_4_5pct_premium",
+            "reason": "Legacy rule: unreliable zero-growth fair value is still used as a trade signal.",
+            "inputs": inputs,
+            "gap_pct": round((fair - float(price)) / float(price) * 100.0, 2) if price else None,
+            "source": fundamental.get("source"),
+            "as_of": fundamental.get("as_of"),
+            "approved": False,
+            "long_term_return_pct": None,
+        }
     return {
-        "available": True,
-        "fair_value": round(fair, 4),
+        "available": False,
+        "reliable_for_trade": False,
+        "fair_value": None,
+        "diagnostic_fair_value": round(fair, 4),
         "method": "eps_capitalized_with_fred_dgs10_plus_4_5pct_premium",
-        "inputs": {
-            "eps_diluted": eps,
-            "risk_free_pct": risk_free_pct,
-            "equity_premium": premium,
-            "cap_rate": cap_rate,
-            "price": price,
-            "eps_end": (fields.get("eps_diluted") or {}).get("end"),
-        },
-        "gap_pct": round((fair - float(price)) / float(price) * 100.0, 2) if price else None,
+        "reason": reason,
+        "inputs": inputs,
+        "gap_pct": None,
         "source": fundamental.get("source"),
         "as_of": fundamental.get("as_of"),
         "approved": False,
@@ -116,7 +157,7 @@ def historical_cagr(prices, years=3):
     return round(((last["close"] / first["close"]) ** (1 / span_years) - 1) * 100.0, 2)
 
 
-def load_live_bundle(store=None):
+def load_live_bundle(store=None, rules=None):
     own = store is None
     store = store or MarketStore()
     try:
@@ -154,30 +195,25 @@ def load_live_bundle(store=None):
             if series:
                 as_of_prices.append(series[-1]["date"])
             fundamental = store.latest_fundamental(ticker)
-            valuation = compute_valuation(ticker, last, fundamental, rf)
+            valuation = compute_valuation(ticker, last, fundamental, rf, rules=rules)
             cagr = historical_cagr(series)
-            if valuation.get("available"):
-                valuation["long_term_return_pct"] = cagr
-                valuations[ticker] = {
-                    "fair_value": valuation["fair_value"],
-                    "method": valuation["method"],
-                    "long_term_return_pct": cagr,
-                    "gap_pct": valuation.get("gap_pct"),
-                    "source": valuation.get("source"),
-                    "as_of": valuation.get("as_of"),
-                    "inputs": valuation.get("inputs"),
-                    "approved": False,
-                }
-            else:
-                valuations[ticker] = {
-                    "fair_value": None,
-                    "method": "unavailable",
-                    "reason": valuation.get("reason"),
-                    "long_term_return_pct": cagr,
-                    "source": valuation.get("source"),
-                    "approved": False,
-                    "available": False,
-                }
+            valuation["long_term_return_pct"] = cagr
+            reliable = bool(valuation.get("reliable_for_trade") and valuation.get("available"))
+            valuations[ticker] = {
+                "fair_value": valuation.get("fair_value") if reliable else None,
+                "diagnostic_fair_value": valuation.get("diagnostic_fair_value"),
+                "method": valuation.get("method") if reliable else "unavailable",
+                "long_term_return_pct": cagr,
+                "gap_pct": valuation.get("gap_pct") if reliable else None,
+                "reason": valuation.get("reason"),
+                "source": valuation.get("source"),
+                "as_of": valuation.get("as_of"),
+                "inputs": valuation.get("inputs"),
+                "approved": False,
+                "available": reliable,
+                "reliable_for_trade": reliable,
+            }
+            if not reliable:
                 missing.append(f"valuation:{ticker}")
             for event in store.load_events(ticker):
                 events.append(event)

@@ -403,7 +403,7 @@
       cards.map((c) => ({
         cells: [
           c.ticker, c.action, c.current_weight_pct, c.suggested_weight_pct, c.price,
-          c.valuation && c.valuation.fair_value != null ? c.valuation.fair_value : (c.valuation && c.valuation.reason) || "",
+          c.valuation && c.valuation.fair_value != null ? c.valuation.fair_value : ((c.valuation && c.valuation.diagnostic_fair_value != null) ? ("unavailable; diagnostic " + c.valuation.diagnostic_fair_value) : ((c.valuation && c.valuation.reason) || "unavailable")),
           c.valuation && c.valuation.method || "",
           c.monthly_risk_pct, String(c.thesis_changed), c.rationale || "",
         ],
@@ -471,6 +471,24 @@
         " · market Sharpe " + review.market_sharpe +
         " · beat market " + String(review.beat_market) +
         " · improvement triggered " + String(review.improvement_triggered)));
+      if (review.before && review.after) {
+        box.appendChild(el("p", "Before " + review.before.platform_version +
+          " · paper return " + review.before.paper_return +
+          " · paper Sharpe " + review.before.paper_sharpe +
+          " · SPY return " + review.before.market_return +
+          " · SPY Sharpe " + review.before.market_sharpe));
+        box.appendChild(el("p", "After " + review.after.platform_version +
+          " · paper return " + review.after.paper_return +
+          " · paper Sharpe " + review.after.paper_sharpe +
+          " · SPY return " + review.after.market_return +
+          " · SPY Sharpe " + review.after.market_sharpe));
+      }
+      if (review.improvement && review.improvement.cause) {
+        box.appendChild(el("p", "Diagnosed cause: " + review.improvement.cause));
+        if (review.improvement.applied_change) {
+          box.appendChild(el("p", "Applied change: " + review.improvement.applied_change));
+        }
+      }
     }
     const fills = history.fills || [];
     const table = el("table");
@@ -483,7 +501,14 @@
     const marks = history.marks || [];
     if (marks.length) {
       const last = marks[marks.length - 1];
-      box.appendChild(el("p", "Latest mark " + last.as_of + " · NAV " + last.nav + " · cash " + last.cash));
+      box.appendChild(el("p", "Latest mark " + last.as_of + " · NAV " + last.nav + " · cash " + last.cash +
+        (last.price_source ? " · price source " + last.price_source : "")));
+      const priced = (last.holdings || []).filter((h) => h.price != null).slice(0, 8);
+      if (priced.length) {
+        box.appendChild(el("p", priced.map((h) => h.ticker + " close " + h.price +
+          (h.close_date ? " on " + h.close_date : "") +
+          (h.close_source ? " from " + h.close_source : "")).join(" · ")));
+      }
     }
   }
 

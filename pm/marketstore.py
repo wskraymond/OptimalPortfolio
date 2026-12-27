@@ -141,34 +141,78 @@ class MarketStore:
             (dataset, ticker, as_of, source, utcnow(), json.dumps(detail)),
         )
 
+    def _as_date(self, value):
+        if hasattr(value, "year") and not isinstance(value, str):
+            return value
+        return datetime.fromisoformat(str(value)[:10]).date()
+
+    def load_close(self, ticker, day):
+        day = self._as_date(day)
+        row = self.session.execute(
+            "SELECT date, close, high, low FROM dailyprice WHERE ticker=%s AND date=%s",
+            (ticker, day),
+        ).one()
+        if not row:
+            return None
+        return {
+            "ticker": ticker,
+            "date": row.date.isoformat() if hasattr(row.date, "isoformat") else str(row.date),
+            "close": row.close,
+            "high": row.high,
+            "low": row.low,
+        }
+
+    def load_price_provenance(self, ticker, day):
+        day = self._as_date(day)
+        row = self.session.execute(
+            "SELECT source, as_of FROM price_provenance WHERE ticker=%s AND date=%s",
+            (ticker, day),
+        ).one()
+        if not row:
+            return None
+        return {"source": row.source, "as_of": str(row.as_of) if row.as_of else None}
+
+    def write_close_row(self, ticker, day, close, source, as_of, high=None, low=None):
+        day = self._as_date(day)
+        return self.upsert_daily_price({
+            "ticker": ticker,
+            "date": day,
+            "close": float(close),
+            "high": float(high if high is not None else close),
+            "low": float(low if low is not None else close),
+            "source": source,
+            "as_of": as_of,
+        }, name=ticker)
+
     def upsert_daily_price(self, bar, name=None):
         """Insert a missing bar, or refresh a bar previously written by the same free source.
 
         Rows whose provenance is IB or unknown existing data are left unchanged.
         """
+        day = self._as_date(bar["date"])
         existing = self.session.execute(
             "SELECT close FROM dailyprice WHERE ticker=%s AND date=%s",
-            (bar["ticker"], bar["date"]),
+            (bar["ticker"], day),
         ).one()
         prov = self.session.execute(
             "SELECT source FROM price_provenance WHERE ticker=%s AND date=%s",
-            (bar["ticker"], bar["date"]),
+            (bar["ticker"], day),
         ).one()
         now = utcnow()
         if existing and prov and prov.source not in (bar["source"], None):
             return "skipped_foreign_source"
         if existing and not prov:
             return "skipped_existing_unprovenanced"
-        year = bar["date"].year
+        year = day.year
         self.session.execute(
             "INSERT INTO dailyprice (ticker, date, year, name, close, high, low, created_at, updated_at) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (bar["ticker"], bar["date"], year, name or bar["ticker"], bar["close"], bar["high"], bar["low"], now, now),
+            (bar["ticker"], day, year, name or bar["ticker"], bar["close"], bar["high"], bar["low"], now, now),
         )
         as_of = datetime.fromisoformat(bar["as_of"]) if isinstance(bar["as_of"], str) else bar["as_of"]
         self.session.execute(
             "INSERT INTO price_provenance (ticker, date, source, as_of, fetched_at) VALUES (%s,%s,%s,%s,%s)",
-            (bar["ticker"], bar["date"], bar["source"], as_of, now),
+            (bar["ticker"], day, bar["source"], as_of, now),
         )
         return "updated" if existing else "inserted"
 
@@ -209,6 +253,17 @@ class MarketStore:
             "INSERT INTO news_item (ticker, news_id, news_date, source, as_of, payload) VALUES (%s,%s,%s,%s,%s,%s)",
             (item["ticker"], item["id"], item.get("date"), item["source"], as_of, json.dumps(item)),
         )
+
+    def insert_macro_row(self, series_id, obs_date, value, source, as_of):
+        as_of_dt = datetime.fromisoformat(as_of) if isinstance(as_of, str) else as_of
+        self.session.execute(
+            "INSERT INTO macro_series (series_id, obs_date, value, source, as_of) VALUES (%s,%s,%s,%s,%s)",
+            (series_id, str(obs_date), float(value), source, as_of_dt),
+        )
+        self.record_provenance("macro", series_id, source, as_of_dt, {
+            "obs_date": str(obs_date),
+            "value": float(value),
+        })
 
     def insert_macro(self, series):
         as_of = datetime.fromisoformat(series["as_of"])

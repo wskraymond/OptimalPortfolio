@@ -2,6 +2,7 @@
 import unittest
 from datetime import date
 
+from pm.freedata import _latest_fact
 from pm.live_inputs import compute_valuation
 from pm.prices import IbHistoricalPriceSource, PriceSourceError, get_price_source
 
@@ -17,6 +18,21 @@ class PriceSourceTests(unittest.TestCase):
             source.fetch_daily("AAPL", date(2024, 1, 1), date(2024, 1, 5))
         self.assertEqual(ctx.exception.code, "ib_not_enabled")
         self.assertIn("No IB login", ctx.exception.message)
+
+
+class AnnualEpsTests(unittest.TestCase):
+    def test_fy_eps_is_preferred_over_a_later_quarter(self):
+        units = {
+            "USD/shares": [
+                {"val": 17.95, "end": "2026-06-30", "fp": "FY", "form": "10-K", "filed": "2026-07-29"},
+                {"val": 4.92, "end": "2026-09-30", "fp": "Q1", "form": "10-Q", "filed": "2026-10-28"},
+            ]
+        }
+        latest_any = _latest_fact(units)
+        annual = _latest_fact(units, prefer_fp=("FY",))
+        self.assertEqual(latest_any["value"], 4.92)
+        self.assertEqual(annual["value"], 17.95)
+        self.assertEqual(annual["fp"], "FY")
 
 
 class ValuationTests(unittest.TestCase):
@@ -44,8 +60,60 @@ class ValuationTests(unittest.TestCase):
             4.2,
         )
         self.assertTrue(result["available"])
+        self.assertTrue(result["reliable_for_trade"])
         self.assertEqual(result["method"], "etf_nav_from_yfinance")
         self.assertAlmostEqual(result["fair_value"], 739.85)
+
+    def test_quarterly_eps_is_not_capitalized_as_annual(self):
+        result = compute_valuation(
+            "MSFT",
+            466.63,
+            {
+                "source": "sec_companyfacts",
+                "as_of": "2026-12-27T00:00:00+00:00",
+                "fields": {"eps_diluted": {"value": 4.92, "fp": "Q1", "form": "10-Q", "end": "2026-09-30"}},
+            },
+            5.02,
+        )
+        self.assertFalse(result["available"])
+        self.assertFalse(result["reliable_for_trade"])
+        self.assertIsNone(result["fair_value"])
+        self.assertAlmostEqual(result["diagnostic_fair_value"], 4.92 / 0.0952, places=2)
+        self.assertIn("Q1", result["reason"])
+
+    def test_zero_growth_annual_eps_is_not_a_sell_signal(self):
+        result = compute_valuation(
+            "AAPL",
+            345.67,
+            {
+                "source": "sec_companyfacts",
+                "as_of": "2026-12-27T00:00:00+00:00",
+                "fields": {"eps_diluted": {"value": 8.98, "fp": "FY", "form": "10-K", "end": "2026-09-26"}},
+            },
+            5.02,
+        )
+        self.assertFalse(result["available"])
+        self.assertFalse(result["reliable_for_trade"])
+        self.assertIsNone(result["fair_value"])
+        self.assertAlmostEqual(result["diagnostic_fair_value"], 8.98 / 0.0952, places=2)
+        self.assertIn("not comparable", result["reason"])
+        self.assertAlmostEqual(result["inputs"]["implied_fair_pe"], 10.50, places=1)
+        self.assertGreater(result["inputs"]["market_pe"], 30)
+
+    def test_legacy_rule_still_exposes_the_old_unreliable_fair_value(self):
+        result = compute_valuation(
+            "AAPL",
+            345.67,
+            {
+                "source": "sec_companyfacts",
+                "as_of": "2026-12-27T00:00:00+00:00",
+                "fields": {"eps_diluted": {"value": 8.98, "fp": "FY", "form": "10-K"}},
+            },
+            5.02,
+            rules={"use_unreliable_stock_valuation": True},
+        )
+        self.assertTrue(result["available"])
+        self.assertAlmostEqual(result["fair_value"], 8.98 / 0.0952, places=2)
 
 
 class ScheduleTests(unittest.TestCase):

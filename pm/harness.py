@@ -45,7 +45,7 @@ class Harness:
         if self.live_bundle is None:
             from pm.live_inputs import load_live_bundle
             try:
-                self.live_bundle = load_live_bundle()
+                self.live_bundle = load_live_bundle(rules={"use_unreliable_stock_valuation": False})
             except Exception as exc:
                 raise ToolError(
                     "cassandra_unavailable",

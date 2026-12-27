@@ -16,6 +16,8 @@ ALLOWED_WRITE_TOOLS = (
     "write_macro_observation",
     "write_company_event",
     "write_news_item",
+    "write_unit_observation",
+    "write_intraday_bar",
 )
 FORBIDDEN_WRITE_TOOLS = (
     "place_trade",
@@ -136,6 +138,32 @@ class VirtualManagerTools:
         self._store().insert_event(event)
         return {"ok": True, "tool": "write_company_event", "ticker": event["ticker"], "id": event["id"]}
 
+    def _tool_write_unit_observation(self, args):
+        _require(args, ("ticker", "period_end", "production", "deliveries", "source", "as_of"))
+        row = {
+            "ticker": str(args["ticker"]).upper(),
+            "period_end": str(args["period_end"]),
+            "production": float(args["production"]),
+            "deliveries": float(args["deliveries"]),
+            "source": str(args["source"]),
+            "as_of": args["as_of"],
+            "filed": args.get("filed"),
+        }
+        self._store().insert_unit_observation(row)
+        return {"ok": True, "tool": "write_unit_observation", "ticker": row["ticker"], "period_end": row["period_end"], "source": row["source"], "as_of": row["as_of"]}
+
+    def _tool_write_intraday_bar(self, args):
+        _require(args, ("ticker", "ts", "close", "source", "as_of"))
+        bar = {
+            "ticker": str(args["ticker"]).upper(),
+            "ts": str(args["ts"]),
+            "close": float(args["close"]),
+            "source": str(args["source"]),
+            "as_of": args["as_of"],
+        }
+        self._store().insert_intraday_bar(bar)
+        return {"ok": True, "tool": "write_intraday_bar", "ticker": bar["ticker"], "ts": bar["ts"], "source": bar["source"], "as_of": bar["as_of"]}
+
     def _tool_write_news_item(self, args):
         _require(args, ("ticker", "id", "source", "as_of"))
         item = dict(args)
@@ -150,6 +178,10 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description="Virtual-manager Cassandra write tools.")
     parser.add_argument("tool", choices=ALLOWED_WRITE_TOOLS)
+    parser.add_argument("--period-end", dest="period_end")
+    parser.add_argument("--production", type=float)
+    parser.add_argument("--deliveries", type=float)
+    parser.add_argument("--ts")
     parser.add_argument("--ticker")
     parser.add_argument("--date")
     parser.add_argument("--close", type=float)
@@ -173,6 +205,10 @@ def main(argv=None):
         "value": args.value,
         "id": args.id,
         "text": args.text,
+        "period_end": args.period_end,
+        "production": args.production,
+        "deliveries": args.deliveries,
+        "ts": args.ts,
     }
     if args.fields_json:
         payload["fields"] = json.loads(args.fields_json)

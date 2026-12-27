@@ -155,7 +155,7 @@ def unit_path():
 def intraday_risk():
     try:
         from pm.intraday_view import load_intraday_risk
-        return jsonify(load_intraday_risk(refresh=request.args.get("refresh", "1") != "0"))
+        return jsonify(load_intraday_risk(refresh=request.args.get("refresh") == "1"))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 

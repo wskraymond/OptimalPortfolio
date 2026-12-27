@@ -490,6 +490,8 @@ class MarketStore:
             "fundamental_rows": int(funds),
             "event_rows": int(events),
             "news_rows": int(news),
+            "unit_rows": int(self.session.execute("SELECT COUNT(*) FROM unit_observation").one()[0]),
+            "intraday_rows": int(self.session.execute("SELECT COUNT(*) FROM intraday_bar").one()[0]),
             "price_tickers": sorted(tickers),
             "last_job": last_job,
         }

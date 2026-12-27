@@ -41,6 +41,12 @@ class FakeStore:
     def insert_fundamental(self, payload):
         self.fundamentals.append(payload)
 
+    def insert_unit_observation(self, row):
+        self.other_writes.append(("unit", row))
+
+    def insert_intraday_bar(self, bar):
+        self.other_writes.append(("intraday", bar))
+
     def insert_macro_row(self, series_id, obs_date, value, source, as_of):
         self.macros.append({
             "series_id": series_id,
@@ -128,6 +134,28 @@ class WriteToolTests(unittest.TestCase):
         self.assertEqual(payload["source"], "sec_companyfacts")
         self.assertEqual(payload["as_of"], self.as_of)
         self.assertEqual(payload["fields"]["eps_diluted"]["value"], 8.98)
+
+    def test_write_unit_and_intraday_tools_record_source_and_as_of(self):
+        unit = self.tools.call("write_unit_observation", {
+            "ticker": "TSLA",
+            "period_end": "2026-09-30",
+            "production": 464391,
+            "deliveries": 486532,
+            "source": "sec_8k_exhibit_99_1",
+            "as_of": self.as_of,
+        })
+        bar = self.tools.call("write_intraday_bar", {
+            "ticker": "AAPL",
+            "ts": "2026-12-24T18:00:00+00:00",
+            "close": 345.60,
+            "source": "yahoo_chart_5m",
+            "as_of": self.as_of,
+        })
+        self.assertTrue(unit["ok"])
+        self.assertTrue(bar["ok"])
+        self.assertEqual(self.store.other_writes[0][1]["source"], "sec_8k_exhibit_99_1")
+        self.assertEqual(self.store.other_writes[1][1]["source"], "yahoo_chart_5m")
+        self.assertEqual(self.store.other_writes[1][1]["as_of"], self.as_of)
 
     def test_unknown_write_tool_is_rejected(self):
         with self.assertRaises(Exception) as ctx:

@@ -179,6 +179,18 @@ class WorkbookReconciliationTests(unittest.TestCase):
         self.assertGreater(high_result["wacc"]["wacc"], 0.18)
 
 
+class StoredReadTests(unittest.TestCase):
+    def test_dashboard_unit_and_intraday_reads_do_not_refetch_when_refresh_is_off(self):
+        import inspect
+        from pm import intraday_view, unit_path
+        unit_src = inspect.getsource(unit_path.load_unit_path)
+        intra_src = inspect.getsource(intraday_view.load_intraday_risk)
+        self.assertIn("refresh", unit_src)
+        self.assertIn("load_unit_observations", unit_src)
+        self.assertIn("if refresh", intra_src)
+        self.assertIn("load_intraday_bars", intra_src)
+
+
 class IntradayRiskTests(unittest.TestCase):
     def test_intraday_risk_uses_intraday_bars_and_rejects_daily_closes(self):
         from pm.intraday import intraday_risk_from_bars

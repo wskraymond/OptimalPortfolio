@@ -27,9 +27,11 @@ def _latest_fcf(fundamental):
 
 def refresh_unit_path(store):
     history = fetch_tesla_unit_history()
+    from pm.vm_tools import VirtualManagerTools
+    tools = VirtualManagerTools(store)
     store.clear_unit_observations("TSLA")
     for row in history["quarters"]:
-        store.insert_unit_observation({
+        tools.call("write_unit_observation", {
             "ticker": "TSLA",
             "period_end": row["end"],
             "production": row["production"],
@@ -37,6 +39,17 @@ def refresh_unit_path(store):
             "source": row["source"],
             "as_of": row["as_of"],
             "filed": row["filed"],
+        })
+    for row in history["production_fy"]:
+        delivery = next((item for item in history["delivery_fy"] if item["end"] == row["end"]), None)
+        tools.call("write_unit_observation", {
+            "ticker": "TSLA",
+            "period_end": row["end"][:4] + "-FY",
+            "production": row["value"],
+            "deliveries": None if not delivery else delivery["value"],
+            "source": row.get("source") or history["source"],
+            "as_of": history["as_of"],
+            "filed": row.get("filed"),
         })
     mapping = load_sec_ticker_map()
     cik = (mapping.get("TSLA") or {}).get("cik")
@@ -85,13 +98,21 @@ def load_unit_path(refresh=False):
         else:
             valuation = store.latest_model_valuation("TSLA") or {}
             observations = store.load_unit_observations("TSLA")
+            quarters = [row for row in observations if not str(row["period_end"]).endswith("-FY")]
+            annuals = [row for row in observations if str(row["period_end"]).endswith("-FY")]
             history = {
                 "as_of": observations[-1]["as_of"] if observations else None,
                 "source": "sec_8k_exhibit_99_1",
-                "quarters": observations,
-                "production_fy": [],
-                "delivery_fy": [],
+                "quarters": quarters,
+                "production_fy": [{"end": row["period_end"][:4] + "-12-31", "value": row["production"]} for row in annuals],
+                "delivery_fy": [{"end": row["period_end"][:4] + "-12-31", "value": row["deliveries"]} for row in annuals],
             }
+            inputs = {
+                "fcf_per_unit": ((valuation.get("models") or {}).get("unit_dcf") or {}).get("fcf_per_unit"),
+                "production_growth": (valuation.get("realizable_growth") or {}).get("production_growth"),
+            }
+            price_row = store.latest_close("TSLA")
+            price = None if not price_row else price_row.get("close")
         rows = []
         for ticker in HOLDINGS:
             rows.append({

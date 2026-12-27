@@ -361,6 +361,8 @@
       ["Fundamental rows", status.fundamental_rows],
       ["Event rows", status.event_rows],
       ["News rows", status.news_rows],
+      ["Unit rows", status.unit_rows],
+      ["Intraday rows", status.intraday_rows],
       ["Price tickers", (status.price_tickers || []).join(", ")],
       ["Last data job", status.last_job ? (status.last_job.job_id + " · " + status.last_job.status + " · " + status.last_job.finished_at) : "none"],
     ].map((pair) => ({ cells: pair }));
@@ -553,7 +555,7 @@
     box.replaceChildren();
     box.appendChild(el("h3", "Workbook unit path"));
     try {
-      const data = await api("unit_path?refresh=1");
+      const data = await api("unit_path?refresh=0");
       box.appendChild(el("p", data.summary || "Unit path status unavailable."));
       const table = el("table");
       fillTable(table, ["Ticker", "Latest quarter", "Quarter production", "Quarter deliveries", "Annual base units", "Annual base year", "FCF per unit", "Unit fair value", "Status", "Source", "As of"],
@@ -584,7 +586,7 @@
     box.appendChild(el("h3", "Intraday risk"));
     box.appendChild(el("p", "Separate from daily risk. Uses free 5-minute bars, not daily closes.", "muted"));
     try {
-      const data = await api("intraday_risk?refresh=1");
+      const data = await api("intraday_risk?refresh=0");
       const table = el("table");
       fillTable(table, ["Ticker", "Bars", "Last intraday", "Realized vol %", "Session move %", "Source", "As of"],
         (data.rows || []).map((row) => ({

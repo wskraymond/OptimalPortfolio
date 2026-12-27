@@ -264,6 +264,52 @@ def run_daily_job(tickers=None, years=6, seed_paper_if_empty=False, price_source
                 report["errors"].append({"step": "news", "ticker": ticker, "error": str(exc)})
                 report["missing"].append(f"news:{ticker}")
 
+        try:
+            from pm.intraday import fetch_yahoo_intraday
+            from pm.unit_path import refresh_unit_path
+            tools = VirtualManagerTools(store)
+            history, valuation, inputs, price = refresh_unit_path(store)
+            report["tesla_units"] = {
+                "quarters": len(history.get("quarters") or []),
+                "annual_years": len(history.get("production_fy") or []),
+                "source": history.get("source"),
+                "as_of": history.get("as_of"),
+                "latest_quarter": None if not history.get("quarters") else history["quarters"][-1]["end"],
+                "unit_fair_value": ((valuation.get("models") or {}).get("unit_dcf") or {}).get("price_per_share"),
+            }
+            tsla_prices = source.fetch_daily("TSLA", start, end)
+            for bar in tsla_prices["bars"]:
+                tools.call("write_daily_close", {
+                    "ticker": "TSLA",
+                    "date": bar["date"].isoformat() if hasattr(bar["date"], "isoformat") else str(bar["date"]),
+                    "close": bar["close"],
+                    "high": bar.get("high"),
+                    "low": bar.get("low"),
+                    "source": bar.get("source") or tsla_prices["source"],
+                    "as_of": bar.get("as_of") or tsla_prices["as_of"],
+                })
+            report["prices"]["TSLA"] = {
+                "bars": len(tsla_prices["bars"]),
+                "source": tsla_prices["source"],
+                "as_of": tsla_prices["as_of"],
+                "last_close": None if not tsla_prices["bars"] else tsla_prices["bars"][-1]["close"],
+            }
+            report["intraday"] = {}
+            for ticker in tickers:
+                fetched = fetch_yahoo_intraday(ticker)
+                written = 0
+                for bar in fetched["bars"]:
+                    tools.call("write_intraday_bar", bar)
+                    written += 1
+                report["intraday"][ticker] = {
+                    "bars": written,
+                    "source": fetched.get("source"),
+                    "as_of": fetched.get("as_of"),
+                }
+        except Exception as exc:
+            report["errors"].append({"step": "units_or_intraday", "error": str(exc)})
+            report["missing"].append("units_or_intraday")
+
         if seed_paper_if_empty:
             holdings = []
             for ticker, qty in PAPER_QTY.items():

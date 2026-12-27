@@ -5,15 +5,17 @@ from pm.marketstore import MarketStore
 HOLDINGS = ["AAPL", "MSFT", "CL", "BRK-B", "SPY", "QQQ", "GLD", "VOO"]
 
 
-def load_intraday_risk(refresh=True):
+def load_intraday_risk(refresh=False):
     store = MarketStore()
     rows = []
     try:
         for ticker in HOLDINGS:
             if refresh:
+                from pm.vm_tools import VirtualManagerTools
+                tools = VirtualManagerTools(store)
                 fetched = fetch_yahoo_intraday(ticker)
                 for bar in fetched["bars"]:
-                    store.insert_intraday_bar(bar)
+                    tools.call("write_intraday_bar", bar)
             bars = store.load_intraday_bars(ticker)
             # Keep the latest session window rather than mixing older stored sessions forever.
             if bars:

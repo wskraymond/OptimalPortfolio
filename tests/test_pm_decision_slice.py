@@ -81,6 +81,9 @@ class DecisionLoopTests(unittest.TestCase):
         self.assertFalse(package["trades_placed"])
         self.assertFalse(package["holdings_overwritten"])
         self.assertEqual(package["data_source"], "sample")
+        suggested = [card["suggested_weight_pct"] for card in package["decision_cards"]]
+        current = [card["current_weight_pct"] for card in package["decision_cards"]]
+        self.assertEqual(len(suggested), len(current))
 
         run_dir = result["run_dir"]
         for name in ("contract.json", "state.json", "trace.jsonl"):

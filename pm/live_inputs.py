@@ -19,11 +19,33 @@ def _field_value(fields, name):
 
 def compute_valuation(ticker, price, fundamental, risk_free_pct):
     if ticker in ETF_TICKERS:
+        nav = None
+        source = None
+        as_of = None
+        if fundamental:
+            fields = fundamental.get("fields") or {}
+            nav = _field_value(fields, "nav")
+            source = fundamental.get("source")
+            as_of = fundamental.get("as_of")
+        if nav is None:
+            return {
+                "available": False,
+                "reason": "ETF NAV was not available from yfinance.info.navPrice. Yahoo chart metadata has no NAV field.",
+                "source": source,
+                "tried": ["yfinance.info.navPrice", "yahoo_chart_meta"],
+                "approved": False,
+            }
+        nav = float(nav)
         return {
-            "available": False,
-            "reason": "No free ETF fair-value or NAV source is wired in this slice.",
-            "source": None,
+            "available": True,
+            "fair_value": round(nav, 4),
+            "method": "etf_nav_from_yfinance",
+            "inputs": {"nav": nav, "price": price},
+            "gap_pct": round((nav - float(price)) / float(price) * 100.0, 2) if price else None,
+            "source": source or "yfinance",
+            "as_of": as_of,
             "approved": False,
+            "long_term_return_pct": None,
         }
     if not fundamental:
         return {"available": False, "reason": "No fundamental row in Cassandra.", "source": None, "approved": False}

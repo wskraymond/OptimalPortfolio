@@ -16,11 +16,19 @@ The dashboard talks only to this web app. The web app forwards `/api/*` and Sock
 
 ```bash
 export OP_CASSANDRA_HOST=127.0.0.1
-python3 -m pm.daily_job --seed-paper-if-empty
+python3 -m pm.daily_job
+# First-time paper book only, and only if Portfolio is empty:
+# python3 -m pm.daily_job --seed-paper-if-empty
 PYTHONPATH=src:backend:twsapi_macunix/IBJts/source/pythonclient:. python backend/Server.py
 ```
 
-The daily job fetches free Yahoo historical prices, Yahoo news, SEC company facts and filings, and the FRED 10-year yield, then writes them into Cassandra with source and as-of time. It can be scheduled with `python3 -m pm.daily_job --print-cron`. Interactive Brokers is not used. A later IB feed may supply historical prices only.
+The daily job fetches free Yahoo historical prices, Yahoo news, SEC company facts and filings, ETF NAV, BRK-B trailing EPS when SEC diluted EPS is missing, and the FRED 10-year yield, then writes them into Cassandra with source and as-of time. Schedule it with:
+
+```bash
+15 22 * * 1-5 cd /path/to/OptimalPortfolio && OP_CASSANDRA_HOST=127.0.0.1 /usr/bin/python3 -m pm.daily_job
+```
+
+The scheduled command does not pass `--seed-paper-if-empty`, so it will not insert paper holdings over an existing book. Interactive Brokers is not used. A later IB feed may supply historical prices only.
 
 The Decisions tab runs the portfolio-manager harness against that Cassandra data.
 

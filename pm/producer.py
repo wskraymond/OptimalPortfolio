@@ -11,15 +11,31 @@ def _current_weights(holdings):
 
 
 def _renormalize(weights, max_weight):
-    clipped = {k: min(float(v), max_weight) for k, v in weights.items()}
-    total = sum(clipped.values()) or 1.0
-    scaled = {k: v / total * 100.0 for k, v in clipped.items()}
-    # Fix rounding on the last ticker so the published cards can sum to 100.
+    scaled = {k: float(v) for k, v in weights.items()}
+    for _ in range(8):
+        total = sum(scaled.values()) or 1.0
+        scaled = {k: v / total * 100.0 for k, v in scaled.items()}
+        overflow = {k: v for k, v in scaled.items() if v > max_weight}
+        if not overflow:
+            break
+        for k in overflow:
+            scaled[k] = max_weight
+        remain = 100.0 - max_weight * len(overflow)
+        others = [k for k in scaled if k not in overflow]
+        other_total = sum(scaled[k] for k in others) or 1.0
+        for k in others:
+            scaled[k] = scaled[k] / other_total * remain
     tickers = list(scaled)
     rounded = {k: round(scaled[k], 2) for k in tickers}
     drift = round(100.0 - sum(rounded.values()), 2)
     if tickers:
-        rounded[tickers[-1]] = round(rounded[tickers[-1]] + drift, 2)
+        # Keep the rounding fix from breaking the max-weight cap.
+        target = tickers[-1]
+        rounded[target] = round(rounded[target] + drift, 2)
+        if rounded[target] > max_weight and len(tickers) > 1:
+            extra = round(rounded[target] - max_weight, 2)
+            rounded[target] = max_weight
+            rounded[tickers[0]] = round(rounded[tickers[0]] + extra, 2)
     return rounded
 
 
@@ -152,9 +168,12 @@ def produce_decision(strategy, inputs, previous=None, work_order=None):
             "rationale": " ".join(rationale),
         })
 
-    suggested = _renormalize(suggested, max_weight)
-    for card in cards:
-        card["suggested_weight_pct"] = suggested[card["ticker"]]
+    if live:
+        suggested, cards = _apply_live_weights(cards, current, risk, max_weight, high_risk, band)
+    else:
+        suggested = _renormalize(suggested, max_weight)
+        for card in cards:
+            card["suggested_weight_pct"] = suggested[card["ticker"]]
 
     port_risk = _portfolio_monthly_risk(holdings, risk, current)
     large = port_risk >= float(policy["portfolio_monthly_risk_large_pct"])
@@ -192,6 +211,76 @@ def produce_decision(strategy, inputs, previous=None, work_order=None):
         },
         "tickers": tickers,
     }
+
+
+def _apply_live_weights(cards, current, risk, max_weight, high_risk, band):
+    scores = {}
+    for card in cards:
+        ticker = card["ticker"]
+        val = card.get("valuation") or {}
+        monthly = card.get("monthly_risk_pct")
+        ltr = val.get("long_term_return_pct")
+        gap = val.get("gap_pct")
+        score = 0.0
+        reasons = []
+        if gap is None:
+            reasons.append("valuation unavailable, so no valuation gap was used")
+        else:
+            score += float(gap)
+            reasons.append(f"valuation gap {float(gap):.2f}%")
+        if ltr is None:
+            reasons.append("long-term return unavailable")
+        else:
+            score += float(ltr)
+            reasons.append(f"historical long-term return {float(ltr):.2f}%")
+        if monthly is None:
+            reasons.append("monthly risk unavailable")
+        else:
+            score -= float(monthly)
+            reasons.append(f"monthly risk {float(monthly):.2f}%")
+        if card.get("thesis_changed"):
+            score -= 5.0
+            reasons.append("a recent filing or event changed the thesis")
+        scores[ticker] = score
+        card["score"] = round(score, 4)
+        card["_score_reasons"] = reasons
+
+    raw = {t: max(scores[t], 0.1) for t in scores}
+    suggested = _renormalize(raw, max_weight)
+    for card in cards:
+        ticker = card["ticker"]
+        card["suggested_weight_pct"] = suggested[ticker]
+        monthly = card.get("monthly_risk_pct")
+        val = card.get("valuation") or {}
+        gap = val.get("gap_pct")
+        ltr = val.get("long_term_return_pct")
+        overweight = current[ticker] > suggested[ticker] + band
+        underweight = current[ticker] < suggested[ticker] - band
+        risky = monthly is not None and monthly >= high_risk
+        if card["action"] == "remove":
+            card["rationale"] = "Thesis marked broken; suggested weight set from the live score after removal."
+            continue
+        if underweight and (gap is None or gap > -5) and (ltr is None or ltr > 0) and not risky:
+            card["action"] = "buy"
+            why = "Suggested weight is above the current weight"
+        elif overweight or (gap is not None and gap < -10 and current[ticker] > suggested[ticker]):
+            card["action"] = "reduce"
+            why = "Suggested weight is below the current weight"
+        elif underweight and risky:
+            card["action"] = "hold"
+            why = "Suggested weight is higher, but monthly risk is high so the name is held rather than bought"
+        elif underweight:
+            card["action"] = "hold"
+            why = "Suggested weight is higher, but valuation or long-term return does not support a buy"
+        else:
+            card["action"] = "hold"
+            why = "Current weight is already close to the evidence-based suggested weight"
+        card["rationale"] = (
+            why + ". Score uses " + "; ".join(card["_score_reasons"]) +
+            f". Suggested {suggested[ticker]:.2f}% versus current {current[ticker]:.2f}%."
+        )
+        card.pop("_score_reasons", None)
+    return suggested, cards
 
 
 def _portfolio_monthly_risk(holdings, risk, current):

@@ -49,6 +49,7 @@
         <div class="scroll"><table id="risk-table"></table></div>
       </div>
       <p id="alloc-msg" class="msg"></p>
+      <p id="tangent-reason" class="muted"></p>
     </section>
 
     <section id="tab-beta" class="panel">
@@ -80,8 +81,9 @@
         <h2>Portfolio manager decisions</h2>
         <button id="pm-refresh-status">Refresh data status</button>
         <button id="pm-run">Run live decision</button>
+        <button id="pm-paper-run">Run paper operating loop</button>
       </div>
-      <p class="muted">Decisions use Cassandra holdings and free market data loaded by the daily job. No trades are placed. No profit is claimed. Sample scenarios remain available for harness checks.</p>
+      <p class="muted">First loop: platform decisions from Cassandra. Second loop: paper trades only, with fill history, mark-to-market P&amp;L, and a quarterly review versus the market. No broker orders are sent. No profit is claimed.</p>
       <div class="param-bar">
         <label>Scenario
           <select id="pm-scenario">
@@ -97,6 +99,7 @@
       <p id="pm-status" class="msg">Loading data status…</p>
       <div id="pm-data-status" class="scroll"></div>
       <div id="pm-result"></div>
+      <div id="pm-paper"></div>
     </section>
 
     <section id="tab-config" class="panel">

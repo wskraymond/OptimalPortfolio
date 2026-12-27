@@ -191,6 +191,61 @@ def fetch_fred_series(series_id="DGS10"):
     }
 
 
+def fetch_yahoo_nav(ticker):
+    """Free ETF NAV from yfinance. Missing NAV stays missing."""
+    as_of = utc_now()
+    try:
+        import yfinance as yf
+        info = yf.Ticker(ticker).info or {}
+    except Exception as exc:
+        return {
+            "ticker": ticker,
+            "source": "yfinance",
+            "as_of": as_of,
+            "nav": None,
+            "missing_fields": ["navPrice"],
+            "error": str(exc),
+        }
+    nav = info.get("navPrice")
+    return {
+        "ticker": ticker,
+        "source": "yfinance",
+        "as_of": as_of,
+        "nav": None if nav is None else float(nav),
+        "price": info.get("regularMarketPrice") or info.get("previousClose"),
+        "missing_fields": [] if nav is not None else ["navPrice"],
+        "tried": ["yfinance.info.navPrice", "yahoo_chart_meta_has_no_nav"],
+    }
+
+
+def fetch_yahoo_trailing_eps(ticker):
+    as_of = utc_now()
+    try:
+        import yfinance as yf
+        info = yf.Ticker(ticker).info or {}
+    except Exception as exc:
+        return {
+            "ticker": ticker,
+            "source": "yfinance",
+            "as_of": as_of,
+            "eps_diluted": None,
+            "missing_fields": ["trailingEps"],
+            "error": str(exc),
+        }
+    eps = info.get("trailingEps")
+    if eps is None:
+        eps = info.get("epsTrailingTwelveMonths")
+    return {
+        "ticker": ticker,
+        "source": "yfinance",
+        "as_of": as_of,
+        "eps_diluted": None if eps is None else float(eps),
+        "label": "trailingEps",
+        "missing_fields": [] if eps is not None else ["trailingEps"],
+        "tried": ["sec_EarningsPerShareDiluted", "yfinance.trailingEps"],
+    }
+
+
 def fetch_yahoo_financials_fallback(ticker):
     """Optional Yahoo financials via yfinance. Returns missing fields rather than guesses."""
     try:

@@ -134,10 +134,33 @@ class Allocation():
         # Our initial guess will be 25% for each stock (or 0.25), and the bounds will be a tuple (0,1) for each stock,
         # print("The number of stocks retrieved=", len(self.stat.recvTickers))
         cons = ({'type': 'eq', 'fun': self.gen_check_sum_func()})
-        bounds = [[0] * 2] * len(self.stat.recvTickers)
-        bounds[0][1] = 1
+        # Independent bounds. The previous [[0]*2]*n form shared one list, so a
+        # later mutation changed every asset's bounds together.
+        bounds = [(0.0, 1.0) for _ in self.stat.recvTickers]
         equal_size = 1 / len(self.stat.recvTickers)
         init_guess = [equal_size] * len(self.stat.recvTickers)
+
+        hpr = pd.Series(self.hpr, index=self.stat.recvTickers)
+        finite = hpr.replace([np.inf, -np.inf], np.nan).dropna()
+        self.optimize_detail = {
+            "method": "SLSQP max Sharpe, long-only, weights sum to 1, each weight in [0, 1]",
+            "holding_period_years": self.stat.holdingPeriodYear,
+            "hpr": {t: (None if pd.isna(hpr.get(t)) else float(hpr.get(t))) for t in self.stat.recvTickers},
+            "success": False,
+            "message": None,
+            "concentrated": False,
+            "reason": None,
+        }
+        if len(finite) < len(self.stat.recvTickers):
+            missing = [t for t in self.stat.recvTickers if t not in finite.index]
+            self.optimize_detail["message"] = "Holding-period return is missing for: " + ", ".join(missing)
+            self.optimize_detail["reason"] = (
+                "Optimizer was not given a complete return vector. Missing returns are not replaced with zeros."
+            )
+            equal = {t: equal_size for t in self.stat.recvTickers}
+            self.df = pd.DataFrame(equal, index=[0]).transpose()
+            self.sr_data = self.gen_ret_vol_sr_func()([equal_size] * len(self.stat.recvTickers))
+            return
 
         opt_result = minimize(self.gen_neg_sharpe_func(), init_guess, method='SLSQP', bounds=bounds, constraints=cons)
         self.df = {}
@@ -147,11 +170,28 @@ class Allocation():
             j += 1
 
         self.df = pd.DataFrame(self.df, index=[0]).transpose()
-        # print(self.df)
-
-        # We want the key x from the dictionary, which is an array with the weights of the portfolio that has the maximum Sharpe ratio.
-        # If we use our function get_ret_vol_sr we get the return, volatility, and sharpe ratio:
         self.sr_data = self.gen_ret_vol_sr_func()(opt_result.x)
+        weights = self.get_allocation()
+        top = max(weights, key=weights.get)
+        concentrated = weights[top] >= 0.99
+        sharpes = {}
+        for t in self.stat.recvTickers:
+            vol = float(self.std[t]) if t in self.std.index else None
+            ret = float(hpr[t])
+            sharpes[t] = None if not vol else (ret - self.single_period_margin_rate) / abs(vol)
+        self.optimize_detail.update({
+            "success": bool(opt_result.success),
+            "message": str(opt_result.message),
+            "weights": weights,
+            "asset_sharpe": sharpes,
+            "concentrated": concentrated,
+            "reason": (
+                f"Max-Sharpe optimizer placed {weights[top]*100:.1f}% in {top}. "
+                f"That name had holding-period return {float(hpr[top]):.4f} and the highest usable Sharpe among the loaded assets."
+                if concentrated else
+                "Max-Sharpe optimizer returned a diversified long-only portfolio."
+            ),
+        })
 
     def get_result(self):
         return {

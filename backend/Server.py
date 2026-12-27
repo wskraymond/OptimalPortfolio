@@ -111,6 +111,37 @@ def pm_run():
         return jsonify({"error": str(e)}), 500
 
 
+@app.post("/api/pm/paper/run")
+def pm_paper_run():
+    try:
+        from pm.operating_loop import run_operating_loop
+        body = request.get_json(silent=True) or {}
+        weeks = int(body.get("weeks") or 13)
+        result = run_operating_loop(weeks=weeks)
+        return jsonify({
+            "fill_count": len(result["fills"]),
+            "mark_count": len(result["marks"]),
+            "review": result["review"],
+            "fills": result["fills"],
+            "marks": result["marks"],
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.get("/api/pm/paper/latest")
+def pm_paper_latest():
+    try:
+        from pm.marketstore import MarketStore
+        from pm.paper import load_paper_history
+        market = MarketStore(host=store_host)
+        history = load_paper_history(market)
+        market.close()
+        return jsonify(history)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
 @app.get("/api/pm/latest")
 def pm_latest():
     try:
@@ -216,8 +247,8 @@ def betas():
     for t in flat_betas:
         tickers[t] = {
             "beta": flat_betas[t],
-            "capm_er": capm_dict.get(t, 0),
-            "alpha": alphas_dict.get(t, 0)
+            "capm_er": capm_dict.get(t),
+            "alpha": alphas_dict.get(t)
         }
 
     # Add portfolio summary row
@@ -236,7 +267,17 @@ def tangent():
     alloc = Allocation(my_analyzer.stats, my_analyzer.stats.returns, my_analyzer.stats.div_return)
     alloc.preload()
     alloc.optimize()
-    return jsonify(alloc.get_allocation())
+    return jsonify(_json_safe(alloc.get_allocation()))
+
+
+@app.get("/api/tangent_detail")
+def tangent_detail():
+    alloc = Allocation(my_analyzer.stats, my_analyzer.stats.returns, my_analyzer.stats.div_return)
+    alloc.preload()
+    alloc.optimize()
+    detail = getattr(alloc, "optimize_detail", {}) or {}
+    detail["weights"] = alloc.get_allocation()
+    return jsonify(_json_safe(detail))
 
 def _json_safe(value):
     """Browsers reject bare NaN/Inf in JSON. Convert those values to null."""

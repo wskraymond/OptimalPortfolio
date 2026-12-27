@@ -1,7 +1,7 @@
 """Daily free-data job: fetch from the web and write into Cassandra.
 
 Schedule example (host cron, once a day after the US close):
-    15 22 * * 1-5 cd /path/to/OptimalPortfolio && OP_CASSANDRA_HOST=127.0.0.1 python3 -m pm.daily_job
+    15 22 * * 1-5 cd /path/to/OptimalPortfolio && OP_CASSANDRA_HOST=127.0.0.1 /usr/bin/python3 -m pm.daily_job
 
 The job records source and as-of time. It does not truncate tables, does not
 overwrite unrelated existing rows, and does not log in to Interactive Brokers.
@@ -18,7 +18,9 @@ from pm.freedata import (
     fetch_sec_events,
     fetch_sec_fundamentals,
     fetch_yahoo_financials_fallback,
+    fetch_yahoo_nav,
     fetch_yahoo_news,
+    fetch_yahoo_trailing_eps,
     load_sec_ticker_map,
 )
 from pm.marketstore import MarketStore
@@ -48,10 +50,20 @@ PAPER_QTY = {
 }
 
 
+def _job_lock_path():
+    return os.environ.get("OP_DAILY_JOB_LOCK", "/tmp/op-daily-job.lock")
+
+
 def run_daily_job(tickers=None, years=6, seed_paper_if_empty=False, price_source_name=None):
     tickers = tickers or DEFAULT_TICKERS
     started = datetime.now(timezone.utc)
     job_id = started.strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+    lock_path = _job_lock_path()
+    try:
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.write(lock_fd, str(os.getpid()).encode())
+    except FileExistsError:
+        return {"job_id": job_id, "status": "blocked", "detail": {"error": "daily job already running", "lock": lock_path}}
     store = MarketStore()
     source = get_price_source(price_source_name)
     if isinstance(source, IbHistoricalPriceSource):
@@ -128,12 +140,27 @@ def run_daily_job(tickers=None, years=6, seed_paper_if_empty=False, price_source
                 report["missing"].append(f"prices:{ticker}")
 
             if ticker in ETF_TICKERS:
-                report["fundamentals"][ticker] = {
-                    "source": None,
-                    "missing_fields": ["sec_companyfacts_not_applicable_to_etf"],
-                    "note": "No free SEC company-facts valuation inputs for this ETF in this job.",
+                nav = fetch_yahoo_nav(ticker)
+                payload = {
+                    "ticker": ticker,
+                    "source": "yfinance",
+                    "as_of": nav["as_of"],
+                    "fields": {
+                        "nav": None if nav.get("nav") is None else {"value": nav["nav"], "source": "yfinance.navPrice"},
+                    },
+                    "missing_fields": nav.get("missing_fields") or [],
+                    "tried": nav.get("tried") or ["yfinance.info.navPrice"],
                 }
-                report["missing"].append(f"etf_fundamentals:{ticker}")
+                store.insert_fundamental(payload)
+                report["fundamentals"][ticker] = {
+                    "source": "yfinance",
+                    "as_of": nav["as_of"],
+                    "nav": nav.get("nav"),
+                    "missing_fields": payload["missing_fields"],
+                    "tried": payload["tried"],
+                }
+                if nav.get("nav") is None:
+                    report["missing"].append(f"etf_nav:{ticker}")
             else:
                 cik_row = mapping.get(ticker.replace("-", ".").upper()) or mapping.get(ticker.upper())
                 if ticker == "BRK-B":
@@ -146,12 +173,26 @@ def run_daily_job(tickers=None, years=6, seed_paper_if_empty=False, price_source
                 else:
                     try:
                         fundamentals = fetch_sec_fundamentals(ticker, cik_row["cik"])
+                        if "eps_diluted" in (fundamentals.get("missing_fields") or []):
+                            yahoo_eps = fetch_yahoo_trailing_eps(ticker)
+                            if yahoo_eps.get("eps_diluted") is not None:
+                                fundamentals["fields"]["eps_diluted"] = {
+                                    "value": yahoo_eps["eps_diluted"],
+                                    "source": "yfinance.trailingEps",
+                                    "label": "trailing EPS used because SEC diluted EPS was missing",
+                                }
+                                fundamentals["missing_fields"] = [f for f in fundamentals["missing_fields"] if f != "eps_diluted"]
+                                fundamentals["eps_fallback"] = yahoo_eps
+                            else:
+                                fundamentals["eps_fallback"] = yahoo_eps
+                                report["missing"].append(f"eps:{ticker}")
                         store.insert_fundamental(fundamentals)
                         report["fundamentals"][ticker] = {
                             "source": fundamentals["source"],
                             "as_of": fundamentals["as_of"],
                             "missing_fields": fundamentals["missing_fields"],
                             "entity": fundamentals.get("entity"),
+                            "eps_source": ((fundamentals.get("fields") or {}).get("eps_diluted") or {}).get("source") or fundamentals["source"],
                         }
                     except Exception as exc:
                         report["errors"].append({"step": "fundamentals", "ticker": ticker, "error": str(exc)})
@@ -232,6 +273,14 @@ def run_daily_job(tickers=None, years=6, seed_paper_if_empty=False, price_source
         return report
     finally:
         store.close()
+        try:
+            os.close(lock_fd)
+        except Exception:
+            pass
+        try:
+            os.remove(lock_path)
+        except OSError:
+            pass
 
 
 def main(argv=None):
@@ -243,7 +292,7 @@ def main(argv=None):
     parser.add_argument("--print-cron", action="store_true")
     args = parser.parse_args(argv)
     if args.print_cron:
-        print("15 22 * * 1-5 cd $PWD && OP_CASSANDRA_HOST=${OP_CASSANDRA_HOST:-127.0.0.1} python3 -m pm.daily_job --seed-paper-if-empty")
+        print("15 22 * * 1-5 cd $PWD && OP_CASSANDRA_HOST=${OP_CASSANDRA_HOST:-127.0.0.1} /usr/bin/python3 -m pm.daily_job")
         return 0
     tickers = [t.strip() for t in args.tickers.split(",") if t.strip()]
     report = run_daily_job(

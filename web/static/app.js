@@ -65,10 +65,11 @@
   async function refreshAll() {
     setMsg("alloc-msg", "Loading…");
     const get = async (p) => { try { return await api(p); } catch (e) { setMsg("alloc-msg", e.message, true); return null; } };
-    const [pos, cov, bet, tan, risk] = await Promise.all([
-      get("positions"), get("covariance"), get("betas"), get("tangent"), get("risk")]);
+    const [pos, cov, bet, tan, risk, tanDetail] = await Promise.all([
+      get("positions"), get("covariance"), get("betas"), get("tangent"), get("risk"), get("tangent_detail")]);
     if (Array.isArray(pos)) state.positions = pos;
     if (tan) state.tangent = tan;
+    state.tangentDetail = tanDetail || {};
     if (bet) state.betas = bet;
     if (risk) { state.risk = risk.current || {}; state.riskTarget = risk.target || {}; }
     else { state.riskTarget = {}; }
@@ -137,6 +138,8 @@
     drawPie($("pie-allocation"), df.map((r) => r.Ticker), df.map((r) => num(r.MarketValue)), "Allocation by market value");
     const tk = Object.keys(state.tangent || {}).sort((a, b) => state.tangent[b] - state.tangent[a]);
     drawPie($("pie-tangent"), tk, tk.map((t) => num(state.tangent[t])), "Tangent portfolio weights");
+    const reasonEl = $("tangent-reason");
+    if (reasonEl) reasonEl.textContent = (state.tangentDetail && state.tangentDetail.reason) || "";
 
     const cols = ["Ticker", "MarketValue", "Qty", "Price", "AvgCost", "PnL%", "UnrealizedPnL",
       "CurrentWeight%", "TangentWeight%", "QtyToRebalance", "Position", "Input"];
@@ -196,10 +199,12 @@
     const b = state.betas || {};
     const tickers = Object.keys(b).filter((t) => t.toLowerCase() !== "portfolio");
     if (!tickers.length) { fillTable($("beta-table"), ["Message"], [{ cells: ["No beta data"] }]); return; }
-    const rows = tickers.map((t) => ({ cells: [t, "SPY", num(b[t].beta).toFixed(3),
-      (num(b[t].capm_er) * 100).toFixed(2) + "%", (num(b[t].alpha) * 100).toFixed(2) + "%"] }));
+    const pctOrMissing = (v) => isNum(v) ? (Number(v) * 100).toFixed(2) + "%" : "unavailable";
+    const numOrMissing = (v, digits) => isNum(v) ? Number(v).toFixed(digits) : "unavailable";
+    const rows = tickers.map((t) => ({ cells: [t, "SPY", numOrMissing(b[t].beta, 3),
+      pctOrMissing(b[t].capm_er), pctOrMissing(b[t].alpha)] }));
     const p = b.portfolio || {};
-    rows.push({ cls: "total", cells: ["Portfolio", "-", num(p.beta).toFixed(3), "-", (num(p.alpha) * 100).toFixed(2) + "%"] });
+    rows.push({ cls: "total", cells: ["Portfolio", "-", numOrMissing(p.beta, 3), "-", pctOrMissing(p.alpha)] });
     fillTable($("beta-table"), ["Ticker", "Market ETF", "Weighted Beta", "CAPM E[R]", "Alpha"], rows, { textCols: [0, 1] });
   }
 
@@ -388,6 +393,7 @@
     summary.appendChild(el("p", "Current risk large: " + String(port.current_risk_large) +
       " · rebalance " + (port.rebalance_cadence || "n/a") +
       " · size " + (port.rebalance_size_pct == null ? "n/a" : port.rebalance_size_pct + "%") +
+      " · buy " + ((port.quarterly_buy_recommendations || []).join(", ") || "none") +
       " · sell/reduce " + ((port.sell_or_reduce || []).join(", ") || "none")));
     box.appendChild(summary);
 
@@ -448,11 +454,61 @@
     }
   }
 
+  function renderPaper(history) {
+    const box = $("pm-paper");
+    box.replaceChildren();
+    box.appendChild(el("h3", "Paper operating loop"));
+    if (!history || (!(history.fills || []).length && !(history.reviews || []).length)) {
+      box.appendChild(el("p", "No paper execution history yet.", "muted"));
+      return;
+    }
+    const review = (history.reviews || [])[(history.reviews || []).length - 1];
+    if (review) {
+      box.appendChild(el("p", "Quarter end " + review.quarter_end +
+        " · paper return " + review.paper_return +
+        " · market return " + review.market_return +
+        " · paper Sharpe " + review.paper_sharpe +
+        " · market Sharpe " + review.market_sharpe +
+        " · beat market " + String(review.beat_market) +
+        " · improvement triggered " + String(review.improvement_triggered)));
+    }
+    const fills = history.fills || [];
+    const table = el("table");
+    fillTable(table, ["Time", "Ticker", "Side", "Qty", "Price", "Reason"],
+      fills.slice(-20).map((f) => ({ cells: [f.filled_at, f.ticker, f.side, f.qty, f.price, f.reason] })),
+      { textCols: [0, 1, 2, 5] });
+    const wrap = el("div", null, "scroll");
+    wrap.appendChild(table);
+    box.appendChild(wrap);
+    const marks = history.marks || [];
+    if (marks.length) {
+      const last = marks[marks.length - 1];
+      box.appendChild(el("p", "Latest mark " + last.as_of + " · NAV " + last.nav + " · cash " + last.cash));
+    }
+  }
+
+  async function runPaperLoop() {
+    setMsg("pm-status", "Running paper operating loop…");
+    $("pm-paper-run").disabled = true;
+    try {
+      await api("pm/paper/run", { method: "POST", body: JSON.stringify({ weeks: 13 }) });
+      const history = await api("pm/paper/latest");
+      renderPaper(history);
+      setMsg("pm-status", "Paper operating loop finished.");
+    } catch (e) {
+      setMsg("pm-status", "Paper loop failed: " + e.message, true);
+    } finally {
+      $("pm-paper-run").disabled = false;
+    }
+  }
+
   function setupDecisions() {
     $("pm-refresh-status").addEventListener("click", refreshDataStatus);
     $("pm-run").addEventListener("click", runDecision);
+    $("pm-paper-run").addEventListener("click", runPaperLoop);
     refreshDataStatus();
     api("pm/latest").then((latest) => { if (latest && latest.package) renderDecision(latest); }).catch(() => {});
+    api("pm/paper/latest").then((history) => renderPaper(history)).catch(() => {});
   }
 
   // ------------------------------------------------------------ start

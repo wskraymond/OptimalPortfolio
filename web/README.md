@@ -22,7 +22,7 @@ python3 -m pm.daily_job
 PYTHONPATH=src:backend:twsapi_macunix/IBJts/source/pythonclient:. python backend/Server.py
 ```
 
-The daily job fetches free Yahoo historical prices, Yahoo news, SEC company facts and filings, ETF NAV, BRK-B trailing EPS when SEC diluted EPS is missing, and the FRED 10-year yield, then writes them into Cassandra with source and as-of time. Schedule it with:
+The daily job calls the same generic retriever as `python3 -m pm.retrieve --ticker AAPL`. That program fetches free Yahoo historical prices, Yahoo news, SEC company facts and filings, ETF NAV, Tesla SEC 8-K exhibits when the ticker is TSLA, and the daily job also stores the FRED 10-year yield. Rows are written into Cassandra with source and as-of time. Schedule it with:
 
 ```bash
 15 22 * * 1-5 cd /path/to/OptimalPortfolio && OP_CASSANDRA_HOST=127.0.0.1 /usr/bin/python3 -m pm.daily_job
@@ -30,7 +30,7 @@ The daily job fetches free Yahoo historical prices, Yahoo news, SEC company fact
 
 The scheduled command does not pass `--seed-paper-if-empty`, so it will not insert paper holdings over an existing book. Interactive Brokers is not used. A later IB feed may supply historical prices only.
 
-The Decisions tab runs the portfolio-manager harness against that Cassandra data.
+The Decisions tab runs the portfolio-manager harness against that Cassandra data. The same tab has a ticker retrieve button. The Financial statements tab downloads one ticker, stores the statements, and shows the analysis. The Valuation tab values that ticker from the stored downloaded rows and does not refetch.
 
 Login name defaults to `raymond`. The generated password is in
 `$OP_WEB_SECRETS_DIR/login_password` (mode 600). `python web/make_credentials.py --rotate` changes it.

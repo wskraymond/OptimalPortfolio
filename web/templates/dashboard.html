@@ -28,6 +28,8 @@
     <button class="tab" data-tab="analyzer" role="tab">Analyzer</button>
     <button class="tab" data-tab="config" role="tab">Config</button>
     <button class="tab" data-tab="decisions" role="tab">Decisions</button>
+    <button class="tab" data-tab="statements" role="tab">Financial statements</button>
+    <button class="tab" data-tab="valuation" role="tab">Valuation</button>
   </nav>
 
   <main>
@@ -85,6 +87,13 @@
       </div>
       <p class="muted">First loop: platform decisions from Cassandra. Second loop: paper trades only, with fill history, mark-to-market P&amp;L, and a quarterly review versus the market. No broker orders are sent. No profit is claimed.</p>
       <div class="param-bar">
+        <label>Ticker <input id="pm-retrieve-ticker" value="AAPL" size="10"></label>
+        <button id="pm-retrieve-btn">Retrieve</button>
+      </div>
+      <p class="muted">Retrieve runs the same program as <code>python3 -m pm.retrieve --ticker AAPL</code>. It downloads from the fixed free sources and stores rows in Cassandra. It does not paste copied values.</p>
+      <p id="pm-retrieve-status" class="msg"></p>
+      <div id="pm-retrieve-result"></div>
+      <div class="param-bar">
         <label>Scenario
           <select id="pm-scenario">
             <option value="live">live (Cassandra + free data)</option>
@@ -103,6 +112,32 @@
       <div id="pm-debt"></div>
       <div id="pm-units"></div>
       <div id="pm-intraday"></div>
+    </section>
+
+    <section id="tab-statements" class="panel">
+      <div class="header-row">
+        <h2>Financial statements</h2>
+      </div>
+      <p class="muted">Type a ticker and download. The retriever fetches SEC company facts, stores them in Cassandra with source and as-of time, then shows the stored statements and the analysis. Missing fields stay missing.</p>
+      <div class="param-bar">
+        <label>Ticker <input id="stmt-ticker" value="AAPL" size="10"></label>
+        <button id="stmt-download">Download</button>
+      </div>
+      <p id="stmt-status" class="msg"></p>
+      <div id="stmt-result"></div>
+    </section>
+
+    <section id="tab-valuation" class="panel">
+      <div class="header-row">
+        <h2>Valuation</h2>
+      </div>
+      <p class="muted">Uses the rows already downloaded and stored by the Financial statements tab. This tab does not refetch and does not use sample data. Fair values are not raised toward market prices.</p>
+      <div class="param-bar">
+        <label>Ticker <input id="val-ticker" value="AAPL" size="10"></label>
+        <button id="val-run">Show valuation</button>
+      </div>
+      <p id="val-status" class="msg"></p>
+      <div id="val-result"></div>
     </section>
 
     <section id="tab-config" class="panel">

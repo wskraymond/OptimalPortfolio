@@ -538,10 +538,241 @@
     }
   }
 
+  function fieldValue(fields, name) {
+    const item = (fields || {})[name];
+    if (!item) return "";
+    if (item.value === null || item.value === undefined) return "missing";
+    return item.value;
+  }
+
+  function latestFy(fields, seriesName) {
+    const rows = (((fields || {})[seriesName] || {}).value) || [];
+    return rows.length ? rows[rows.length - 1] : null;
+  }
+
+  function statementCell(fields, name) {
+    const fyName = name === "revenue" ? "revenue_fy" : name === "operating_cash_flow" ? "operating_cash_flow_fy" : null;
+    const fy = fyName ? latestFy(fields, fyName) : null;
+    const item = (fields || {})[name] || {};
+    if (fy && fy.value != null && (!item.end || String(fy.end || "") > String(item.end || ""))) {
+      return { value: fy.value, end: fy.end || "", form: fy.form || "", filed: fy.filed || "" };
+    }
+    return {
+      value: item.value != null ? item.value : "missing",
+      end: item.end || "",
+      form: item.form || "",
+      filed: item.filed || "",
+    };
+  }
+
+  function renderRetrieveResult(box, result) {
+    box.replaceChildren();
+    const pkg = (result && result.package) || {};
+    const stored = pkg.stored || {};
+    const price = stored.price || {};
+    const fundamental = stored.fundamental || {};
+    box.appendChild(el("p", "Ticker " + (result.ticker || pkg.ticker || "") +
+      " · terminal " + (result.terminal_state || pkg.terminal_state || "") +
+      " · program retrieve, not an agent copy"));
+    box.appendChild(el("p", "Stored close " + (price.close != null ? price.close : "missing") +
+      " on " + (price.date || "") +
+      " · source " + (price.source || "missing") +
+      " · as of " + (price.as_of || "missing")));
+    box.appendChild(el("p", "Stored fundamental source " + (fundamental.source || "missing") +
+      " · URL " + (fundamental.source_url || "missing") +
+      " · as of " + (fundamental.as_of || "missing") +
+      " · entity " + (fundamental.entity || "")));
+    const fields = fundamental.fields || {};
+    const table = el("table");
+    fillTable(table, ["Field", "Value", "Period end", "Form"],
+      ["revenue", "net_income", "equity", "assets", "cash", "debt", "operating_cash_flow", "eps_diluted", "shares_outstanding"].map((name) => {
+        const cell = statementCell(fields, name);
+        return { cells: [name, cell.value, cell.end, cell.form] };
+      }), { textCols: [0, 2, 3] });
+    const wrap = el("div", null, "scroll");
+    wrap.appendChild(table);
+    box.appendChild(wrap);
+    if ((fundamental.missing_fields || []).length) {
+      box.appendChild(el("p", "Missing fields: " + fundamental.missing_fields.join(", "), "muted"));
+    }
+    if ((stored.units || []).length) {
+      box.appendChild(el("h3", "Stored unit rows"));
+      const units = el("table");
+      fillTable(units, ["Period", "Production", "Deliveries", "Source", "As of"],
+        stored.units.map((row) => ({
+          cells: [row.period_end, row.production, row.deliveries, row.source, row.as_of],
+        })), { textCols: [0, 3, 4] });
+      box.appendChild(units);
+    }
+  }
+
+  async function runRetrieve() {
+    const ticker = ($("pm-retrieve-ticker").value || "").trim();
+    setMsg("pm-retrieve-status", "Retrieving " + ticker + " from the fixed free sources…");
+    $("pm-retrieve-btn").disabled = true;
+    try {
+      const result = await api("pm/retrieve", { method: "POST", body: JSON.stringify({ ticker, mode: "retrieve" }) });
+      renderRetrieveResult($("pm-retrieve-result"), result);
+      setMsg("pm-retrieve-status", "Retrieve finished: " + result.terminal_state);
+    } catch (e) {
+      setMsg("pm-retrieve-status", "Retrieve failed: " + e.message, true);
+    } finally {
+      $("pm-retrieve-btn").disabled = false;
+    }
+  }
+
+  function renderStatements(result) {
+    const box = $("stmt-result");
+    box.replaceChildren();
+    const pkg = result.package || result;
+    const statements = pkg.statements || result.statements || {};
+    const analysis = pkg.analysis || result.analysis || {};
+    const stored = pkg.stored || result.stored || {};
+    box.appendChild(el("p", "Ticker " + (pkg.ticker || result.ticker || "") +
+      " · source " + (statements.source || analysis.source || "missing") +
+      " · URL " + (statements.source_url || analysis.source_url || "missing") +
+      " · as of " + (statements.as_of || analysis.as_of || "missing")));
+    if (stored.price) {
+      box.appendChild(el("p", "Stored close " + stored.price.close +
+        " on " + stored.price.date +
+        " · source " + stored.price.source +
+        " · as of " + stored.price.as_of));
+    }
+    box.appendChild(el("h3", "Stored financial statements"));
+    const fields = statements.fields || {};
+    const stmtTable = el("table");
+    fillTable(stmtTable, ["Field", "Value", "Period end", "Form", "Filed"],
+      ["revenue", "net_income", "equity", "assets", "cash", "debt", "operating_cash_flow", "eps_diluted", "shares_outstanding"].map((name) => {
+        const cell = statementCell(fields, name);
+        return {
+          cells: [
+            name,
+            analysis[name] != null ? analysis[name] : cell.value,
+            cell.end,
+            cell.form,
+            cell.filed,
+          ],
+        };
+      }), { textCols: [0, 2, 3, 4] });
+    const stmtWrap = el("div", null, "scroll");
+    stmtWrap.appendChild(stmtTable);
+    box.appendChild(stmtWrap);
+
+    const fy = ((fields.revenue_fy || {}).value) || [];
+    if (fy.length) {
+      box.appendChild(el("h3", "Annual revenue"));
+      const fyTable = el("table");
+      fillTable(fyTable, ["Period end", "Revenue", "Filed", "Form"],
+        fy.map((row) => ({ cells: [row.end, row.value, row.filed, row.form] })),
+        { textCols: [0, 2, 3] });
+      box.appendChild(fyTable);
+    }
+
+    box.appendChild(el("h3", "Analysis"));
+    const analysisTable = el("table");
+    fillTable(analysisTable, ["Metric", "Value"], [
+      { cells: ["Revenue", analysis.revenue != null ? analysis.revenue : "missing"] },
+      { cells: ["Net income", analysis.net_income != null ? analysis.net_income : "missing"] },
+      { cells: ["Free cash flow", analysis.free_cash_flow != null ? analysis.free_cash_flow : "missing"] },
+      { cells: ["FCF margin", analysis.fcf_margin != null ? analysis.fcf_margin : "missing"] },
+      { cells: ["Revenue growth", analysis.revenue_growth != null ? analysis.revenue_growth : "missing"] },
+      { cells: ["Debt", analysis.debt != null ? analysis.debt : "missing"] },
+    ], { textCols: [0] });
+    box.appendChild(analysisTable);
+    if ((analysis.missing_fields || []).length) {
+      box.appendChild(el("p", "Missing fields: " + analysis.missing_fields.join(", "), "muted"));
+    }
+    if (analysis.debt_search && analysis.debt_search.reason) {
+      box.appendChild(el("p", analysis.debt_search.reason, "muted"));
+    }
+  }
+
+  async function downloadStatements() {
+    const ticker = ($("stmt-ticker").value || "").trim();
+    setMsg("stmt-status", "Downloading " + ticker + " financial statements…");
+    $("stmt-download").disabled = true;
+    try {
+      const result = await api("pm/retrieve", { method: "POST", body: JSON.stringify({ ticker, mode: "statements" }) });
+      renderStatements(result);
+      setMsg("stmt-status", "Download finished: " + result.terminal_state + ". Stored source and as-of time are shown below.");
+    } catch (e) {
+      setMsg("stmt-status", "Download failed: " + e.message, true);
+    } finally {
+      $("stmt-download").disabled = false;
+    }
+  }
+
+  function renderValuation(result) {
+    const box = $("val-result");
+    box.replaceChildren();
+    const pkg = result.package || result;
+    const valued = pkg.valuation_result || result;
+    const valuation = valued.valuation || pkg.valuation || {};
+    const price = valued.price || pkg.price || {};
+    box.appendChild(el("p", "Ticker " + (valued.ticker || pkg.ticker || "") +
+      " · refetched " + String(valued.refetched === true || pkg.refetched === true) +
+      " · stored price source " + (price.source || "missing") +
+      " · price as of " + (price.as_of || "missing")));
+    box.appendChild(el("p", "Fundamental source " + (valued.fundamental_source || "missing") +
+      " · URL " + (valued.fundamental_source_url || "missing") +
+      " · as of " + (valued.fundamental_as_of || "missing")));
+    if (valued.reason && !valuation.method) {
+      box.appendChild(el("p", valued.reason, "msg err"));
+      return;
+    }
+    box.appendChild(el("p", "Market close " + (price.close != null ? price.close : "missing") +
+      " · fair value " + (valuation.fair_value != null ? valuation.fair_value : "unavailable") +
+      " · diagnostic " + (valuation.diagnostic_fair_value != null ? valuation.diagnostic_fair_value : "unavailable") +
+      " · method " + (valuation.method || "unavailable") +
+      " · reliable for trade " + String(!!valuation.reliable_for_trade)));
+    if (valuation.reason) box.appendChild(el("p", valuation.reason, "muted"));
+    if (valuation.wacc) {
+      box.appendChild(el("p", "WACC " + valuation.wacc.wacc +
+        " · cost of equity " + valuation.wacc.cost_of_equity +
+        " · beta " + ((valuation.inputs || {}).beta) +
+        " · risk-free " + ((valuation.inputs || {}).risk_free_pct)));
+    }
+    const models = valuation.models || {};
+    const modelTable = el("table");
+    fillTable(modelTable, ["Model", "OK", "Price per share", "Reason"],
+      Object.keys(models).map((name) => ({
+        cells: [name, String(!!models[name].ok), models[name].price_per_share != null ? models[name].price_per_share : "", models[name].reason || ""],
+      })), { textCols: [0, 1, 3] });
+    box.appendChild(el("h3", "Valuation models"));
+    box.appendChild(modelTable);
+    if ((valuation.missing_fields || valued.missing_fields || []).length) {
+      box.appendChild(el("p", "Missing: " + (valuation.missing_fields || valued.missing_fields).join(", "), "muted"));
+    }
+  }
+
+  async function runValuation() {
+    const ticker = ($("val-ticker").value || "").trim();
+    setMsg("val-status", "Valuing " + ticker + " from stored downloaded data…");
+    $("val-run").disabled = true;
+    try {
+      const result = await api("pm/retrieve", { method: "POST", body: JSON.stringify({ ticker, mode: "valuation" }) });
+      renderValuation(result);
+      setMsg("val-status", "Valuation finished: " + result.terminal_state + ". Stored data was used; nothing was refetched.");
+    } catch (e) {
+      setMsg("val-status", "Valuation failed: " + e.message, true);
+    } finally {
+      $("val-run").disabled = false;
+    }
+  }
+
+  function setupStatements() {
+    $("stmt-download").addEventListener("click", downloadStatements);
+  }
+
+  function setupValuation() {
+    $("val-run").addEventListener("click", runValuation);
+  }
+
   function setupDecisions() {
     $("pm-refresh-status").addEventListener("click", refreshDataStatus);
     $("pm-run").addEventListener("click", runDecision);
     $("pm-paper-run").addEventListener("click", runPaperLoop);
+    $("pm-retrieve-btn").addEventListener("click", runRetrieve);
     refreshDataStatus();
     api("pm/latest").then((latest) => { if (latest && latest.package) renderDecision(latest); }).catch(() => {});
     api("pm/paper/latest").then((history) => renderPaper(history)).catch(() => {});
@@ -625,6 +856,8 @@
   setupAnalyzer();
   setupConfig();
   setupDecisions();
+  setupStatements();
+  setupValuation();
   $("beta-refresh").addEventListener("click", refreshAll);
   $("cov-refresh").addEventListener("click", refreshAll);
   connectSocket();

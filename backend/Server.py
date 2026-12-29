@@ -160,6 +160,58 @@ def intraday_risk():
         return jsonify({"error": str(e)}), 500
 
 
+@app.post("/api/pm/retrieve")
+def pm_retrieve():
+    try:
+        from pm.ticker_loop import run_ticker_job
+        body = request.get_json(silent=True) or {}
+        ticker = body.get("ticker")
+        mode = body.get("mode") or "retrieve"
+        if mode not in ("retrieve", "statements", "valuation"):
+            return jsonify({"error": "mode must be retrieve, statements, or valuation"}), 400
+        runs_dir = os.environ.get("OP_PM_RUNS_DIR") or os.path.join(ROOT, "pm", "runs")
+        result = run_ticker_job(ticker, mode=mode, runs_dir=runs_dir, include_intraday=False)
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.get("/api/pm/statements")
+def pm_statements():
+    try:
+        from pm.marketstore import MarketStore
+        from pm.retrieve import stored_snapshot
+        from pm.statements import analyze_statements
+        ticker = request.args.get("ticker", "")
+        market = MarketStore(host=store_host)
+        snapshot = stored_snapshot(market, ticker)
+        fundamental = market.latest_fundamental(snapshot["ticker"])
+        market.close()
+        return jsonify({
+            "ticker": snapshot["ticker"],
+            "stored": snapshot,
+            "statements": fundamental,
+            "analysis": analyze_statements(fundamental),
+            "refetched": False,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.get("/api/pm/valuation")
+def pm_valuation():
+    try:
+        from pm.marketstore import MarketStore
+        from pm.ticker_valuation import value_from_store
+        ticker = request.args.get("ticker", "")
+        market = MarketStore(host=store_host)
+        result = value_from_store(ticker, market)
+        market.close()
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
 @app.get("/api/pm/latest")
 def pm_latest():
     try:

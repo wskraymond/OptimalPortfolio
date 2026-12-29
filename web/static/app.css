@@ -48,9 +48,9 @@ table.heatmap td, table.heatmap th { text-align: center; font-variant-numeric: t
 .results figcaption { font-weight: 600; margin-bottom: 4px; }
 .results img { width: 320px; max-width: 100%; cursor: zoom-in; border: 1px solid var(--line); }
 .decision-summary { margin: 10px 0; }
-#tab-decisions h3 { margin: 14px 0 6px; font-size: 15px; }
-#tab-decisions pre { background: #f7f8fa; border: 1px solid var(--line); padding: 8px; white-space: pre-wrap; max-height: 280px; overflow: auto; }
-#tab-decisions ul { margin: 6px 0 10px 18px; }
+#tab-decisions h3, #tab-statements h3, #tab-valuation h3 { margin: 14px 0 6px; font-size: 15px; }
+#tab-decisions pre, #tab-statements pre, #tab-valuation pre { background: #f7f8fa; border: 1px solid var(--line); padding: 8px; white-space: pre-wrap; max-height: 280px; overflow: auto; }
+#tab-decisions ul, #tab-statements ul, #tab-valuation ul { margin: 6px 0 10px 18px; }
 .msg { color: var(--muted); }
 .msg.err { color: #a3332b; }
 .viewer { position: fixed; inset: 0; background: rgba(0,0,0,.75); display: flex; flex-direction: column; align-items: center; padding: 20px; overflow: auto; z-index: 10; }

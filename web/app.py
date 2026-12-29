@@ -395,8 +395,8 @@ def dashboard():
 
 # ---------------------------------------------------------------- backend API proxy
 backend_http = requests.Session()
-GET_ENDPOINTS = {"positions", "covariance", "betas", "tangent", "tangent_detail", "risk", "data_status", "fundamentals", "pm/latest", "pm/paper/latest", "unit_path", "intraday_risk"}
-POST_ENDPOINTS = {"update_input", "update_params", "pm/run", "pm/paper/run"}
+GET_ENDPOINTS = {"positions", "covariance", "betas", "tangent", "tangent_detail", "risk", "data_status", "fundamentals", "pm/latest", "pm/paper/latest", "unit_path", "intraday_risk", "pm/statements", "pm/valuation"}
+POST_ENDPOINTS = {"update_input", "update_params", "pm/run", "pm/paper/run", "pm/retrieve"}
 
 
 def _proxy(method, endpoint):
@@ -409,7 +409,8 @@ def _proxy(method, endpoint):
             body = request.get_json(silent=True)
             if not isinstance(body, dict):
                 return jsonify({"error": "JSON object required"}), 400
-            r = backend_http.post(f"{BACKEND_URL}/api/{endpoint}", json=body, timeout=180)
+            timeout = 600 if endpoint == "pm/retrieve" else 180
+            r = backend_http.post(f"{BACKEND_URL}/api/{endpoint}", json=body, timeout=timeout)
     except requests.RequestException:
         log.exception("backend unreachable")
         return jsonify({"error": "backend unavailable"}), 502

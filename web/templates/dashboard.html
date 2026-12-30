@@ -118,7 +118,7 @@
       <div class="header-row">
         <h2>Financial statements</h2>
       </div>
-      <p class="muted">Type a ticker and download. The retriever fetches SEC company facts, stores them in Cassandra with source and as-of time, then shows the stored statements and the analysis. Missing fields stay missing.</p>
+      <p class="muted">Type a ticker and download. The retriever fetches SEC company facts, stores them in Cassandra with source and as-of time, then shows the income statement, balance sheet, cash flow statement, and analysis. Missing fields stay missing.</p>
       <div class="param-bar">
         <label>Ticker <input id="stmt-ticker" value="AAPL" size="10"></label>
         <button id="stmt-download">Download</button>
@@ -131,7 +131,7 @@
       <div class="header-row">
         <h2>Valuation</h2>
       </div>
-      <p class="muted">Uses the rows already downloaded and stored by the Financial statements tab. This tab does not refetch and does not use sample data. Fair values are not raised toward market prices.</p>
+      <p class="muted">Uses the rows already downloaded and stored by the Financial statements tab. This tab does not refetch and does not use sample data. It shows a sector-appropriate estimate, the separate models, and whether that estimate is reliable enough to trade. Fair values are not raised toward market prices.</p>
       <div class="param-bar">
         <label>Ticker <input id="val-ticker" value="AAPL" size="10"></label>
         <button id="val-run">Show valuation</button>

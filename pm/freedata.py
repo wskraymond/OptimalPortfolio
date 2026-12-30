@@ -94,6 +94,55 @@ def _fy_series(units_map, prefer_forms=("10-K", "20-F", "10-K/A")):
     return [by_end[end] for end in sorted(by_end)]
 
 
+def _fy_instant_series(units_map, prefer_forms=("10-K", "20-F", "10-K/A")):
+    by_end = {}
+    for unit, rows in (units_map or {}).items():
+        for row in rows or []:
+            if prefer_forms and row.get("form") not in prefer_forms:
+                continue
+            if row.get("fp") not in (None, "FY") or row.get("val") is None or not row.get("end"):
+                continue
+            current = by_end.get(row["end"])
+            candidate = {
+                "value": row["val"],
+                "unit": unit,
+                "end": row.get("end"),
+                "fy": row.get("fy"),
+                "fp": row.get("fp"),
+                "form": row.get("form"),
+                "filed": row.get("filed"),
+            }
+            if current is None or (candidate.get("filed") or "") >= (current.get("filed") or ""):
+                by_end[row["end"]] = candidate
+    return [by_end[end] for end in sorted(by_end)]
+
+
+def _first_instant_series(usgaap, names):
+    best_name, best_series = None, []
+    for name in names:
+        series = _fy_instant_series((usgaap.get(name) or {}).get("units") or {})
+        if not series:
+            continue
+        if not best_series or series[-1]["end"] > best_series[-1]["end"]:
+            best_name, best_series = name, series
+    return best_name, best_series
+
+
+def fetch_sec_profile(cik):
+    cik_str = f"{int(cik):010d}"
+    raw = _get(f"https://data.sec.gov/submissions/CIK{cik_str}.json", SEC_HEADERS)
+    data = json.loads(raw.decode("utf-8"))
+    return {
+        "cik": int(cik),
+        "sic": data.get("sic"),
+        "sic_description": data.get("sicDescription"),
+        "entity": data.get("name"),
+        "source": "sec_submissions",
+        "source_url": f"https://data.sec.gov/submissions/CIK{cik_str}.json",
+        "as_of": utc_now(),
+    }
+
+
 def _first_fy_series(usgaap, names):
     best_name, best_series = None, []
     for name in names:
@@ -176,7 +225,31 @@ def fetch_sec_fundamentals(ticker, cik):
     fields["revenue_fy"] = {"value": revenue_fy, "concept": revenue_name}
     fields["operating_cash_flow_fy"] = {"value": ocf_fy, "concept": ocf_name}
     fields["capex_fy"] = {"value": capex_fy, "concept": capex_name}
-    optional = {"marketable_securities", "revenue_fy", "operating_cash_flow_fy", "capex_fy", "eps_diluted_latest_any_period"}
+    ni_name, ni_fy = _first_fy_series(usgaap, ["NetIncomeLoss"])
+    eps_name, eps_fy = _first_fy_series(usgaap, ["EarningsPerShareDiluted"])
+    op_name, op_fy = _first_fy_series(usgaap, ["OperatingIncomeLoss"])
+    equity_name, equity_fy = _first_instant_series(usgaap, ["StockholdersEquity"])
+    assets_name, assets_fy = _first_instant_series(usgaap, ["Assets"])
+    cash_name, cash_fy = _first_instant_series(
+        usgaap,
+        ["CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"],
+    )
+    debt_name, debt_fy = _first_instant_series(
+        usgaap,
+        ["LongTermDebt", "LongTermDebtNoncurrent", "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"],
+    )
+    fields["net_income_fy"] = {"value": ni_fy, "concept": ni_name}
+    fields["eps_diluted_fy"] = {"value": eps_fy, "concept": eps_name}
+    fields["operating_income_fy"] = {"value": op_fy, "concept": op_name}
+    fields["equity_fy"] = {"value": equity_fy, "concept": equity_name}
+    fields["assets_fy"] = {"value": assets_fy, "concept": assets_name}
+    fields["cash_fy"] = {"value": cash_fy, "concept": cash_name}
+    fields["debt_fy"] = {"value": debt_fy, "concept": debt_name}
+    optional = {
+        "marketable_securities", "revenue_fy", "operating_cash_flow_fy", "capex_fy",
+        "eps_diluted_latest_any_period", "net_income_fy", "eps_diluted_fy", "operating_income_fy",
+        "equity_fy", "assets_fy", "cash_fy", "debt_fy",
+    }
     missing = [name for name, value in fields.items() if value is None and name not in optional]
     debt_concepts = [
         "LongTermDebt",

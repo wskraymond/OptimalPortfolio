@@ -200,6 +200,8 @@ def growth_inputs_from_store(ticker, price, fundamental, risk_free_pct, series, 
         "source": (fundamental or {}).get("source"),
         "as_of": (fundamental or {}).get("as_of"),
         "peer_ev_ebitda": (fundamental or {}).get("peer_ev_ebitda"),
+        "sic": (fundamental or {}).get("sic"),
+        "sic_description": (fundamental or {}).get("sic_description"),
     }
 
 

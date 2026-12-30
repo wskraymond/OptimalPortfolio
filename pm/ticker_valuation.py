@@ -80,6 +80,18 @@ def value_from_store(ticker, store):
     else:
         inputs = growth_inputs_from_store(ticker, price, fundamental, rf, series, spy_series)
         inputs["require_workbook_reconciliation"] = True
+        inputs["sic"] = (fundamental or {}).get("sic")
+        inputs["sic_description"] = (fundamental or {}).get("sic_description")
+        fields = (fundamental or {}).get("fields") or {}
+        ni_fy = ((fields.get("net_income_fy") or {}).get("value") or [])
+        eq_fy = ((fields.get("equity_fy") or {}).get("value") or [])
+        if ni_fy and ni_fy[-1].get("value") is not None:
+            inputs["net_income"] = ni_fy[-1]["value"]
+        if eq_fy and eq_fy[-1].get("value") is not None:
+            inputs["equity"] = eq_fy[-1]["value"]
+        # Peer multiples are displayed from the stored download. They are not
+        # folded into the trade combination on this tab.
+        inputs["peer_ev_ebitda"] = None
         if ticker == "TSLA":
             units = store.load_unit_observations(ticker)
             production_fy, delivery_fy = _stored_unit_series(units)
@@ -90,6 +102,19 @@ def value_from_store(ticker, store):
         valuation = value_stock(inputs)
         valuation["as_of"] = fundamental.get("as_of")
         valuation["source"] = fundamental.get("source")
+        peer = (fundamental or {}).get("peer_ev_ebitda")
+        if peer:
+            valuation.setdefault("models", {})["ev_ebitda"] = peer
+            valuation["peer_comparison"] = peer
+        missing = list(valuation.get("missing_fields") or [])
+        if ((fundamental or {}).get("fields") or {}).get("debt") is None and "debt" not in missing:
+            missing.append("debt")
+        valuation["missing_fields"] = missing
+        if valuation.get("industry", {}).get("primary") != "automobile" and valuation.get("reason"):
+            valuation["trade_note"] = (
+                "The displayed estimate is the sector model result. It is not a trade input unless reliable_for_trade is true. "
+                "Production-unit reconciliation is the automobile workbook path, not a requirement for this sector display."
+            )
     store.insert_model_valuation({
         "ticker": ticker,
         "as_of": (fundamental or {}).get("as_of") or price_row.get("as_of"),

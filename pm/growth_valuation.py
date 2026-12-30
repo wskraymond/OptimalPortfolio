@@ -57,7 +57,23 @@ def fade_growth_path(start_growth, years=10, high_growth_years=4):
     return rates
 
 
-def classify_ticker(ticker):
+def industry_from_sic(sic):
+    try:
+        code = int(sic)
+    except (TypeError, ValueError):
+        return None
+    if 6000 <= code <= 6799:
+        return "finance"
+    if 3710 <= code <= 3716 or code in (3751, 3790):
+        return "automobile"
+    if 3570 <= code <= 3579 or 3660 <= code <= 3699 or 7370 <= code <= 7379:
+        return "technology"
+    if 2000 <= code <= 2199 or 2300 <= code <= 2399 or 5200 <= code <= 5999:
+        return "retail_consumer"
+    return "general"
+
+
+def classify_ticker(ticker, sic=None, sic_description=None):
     known = TICKER_INDUSTRY.get((ticker or "").upper())
     if known:
         families = list(known["families"])
@@ -66,18 +82,27 @@ def classify_ticker(ticker):
             "families": families,
             "hybrid": bool(known["hybrid"]),
             "label": " + ".join(families),
+            "sic": sic,
+            "sic_description": sic_description,
             "reason": (
                 "Tesla is treated as a hybrid automobile plus technology case, matching the workbook comparison of auto and technology peers."
                 if known["hybrid"]
                 else "Industry family is taken from the holding's known business."
             ),
         }
+    family = industry_from_sic(sic) or "general"
     return {
-        "primary": "general",
-        "families": ["general"],
+        "primary": family,
+        "families": [family],
         "hybrid": False,
-        "label": "general",
-        "reason": "No dedicated industry family is stored for this ticker.",
+        "label": family,
+        "sic": sic,
+        "sic_description": sic_description,
+        "reason": (
+            "Industry family is taken from the stored SEC SIC code."
+            if sic not in (None, "")
+            else "No dedicated industry family is stored for this ticker."
+        ),
     }
 
 
@@ -316,7 +341,7 @@ def _confidence(inputs, fcf_fy):
 
 def value_stock(inputs):
     ticker = (inputs.get("ticker") or "").upper()
-    industry = classify_ticker(ticker)
+    industry = classify_ticker(ticker, sic=inputs.get("sic"), sic_description=inputs.get("sic_description"))
     missing = []
     price = _finite(inputs.get("price"))
     shares = _finite(inputs.get("shares"))
@@ -417,12 +442,44 @@ def value_stock(inputs):
         "reason": "Unrealized potential is kept separate and is not added to fair value unless a filing states a quantified opportunity.",
         "value": 0.0,
     }
+    usable_names = [key for key in weights if (models.get(key) or {}).get("ok")]
+    usable_weight = sum(weights[key] for key in usable_names) or 1.0
+    applied_weights = {key: weights[key] / usable_weight for key in usable_names}
+    combination_rules = {
+        "weights": dict(weights),
+        "applied_weights": applied_weights,
+        "usable_models": usable_names,
+        "rule": (
+            "Show each usable sector model separately, then combine them with the stated weights. "
+            "If a model is missing, leave it out and renormalize the remaining weights. "
+            "Peer EV/EBITDA is shown separately and is not folded into the combined estimate. "
+            "Unrealized potential is not added."
+        ),
+        "sector": industry["primary"],
+        "hybrid": industry["hybrid"],
+    }
+    displayed = round(combined, 4) if combined else None
+    explanation = None
+    if displayed is not None:
+        explanation = (
+            f"{industry['label']} valuation. Combined equity value per share is {displayed:.4f} "
+            f"from {', '.join(usable_names) or 'no usable model'}. "
+            "Starting growth is held for four years, then halved each year. "
+            "Steady existing business, achievable growth, and unrealized potential are shown separately."
+        )
+        if not reliable:
+            explanation += " This estimate is displayed for review and is not reliable enough to trade."
+        if industry["primary"] != "automobile":
+            explanation += " Production units are not required for this sector model."
     result = {
         "available": reliable,
         "reliable_for_trade": reliable,
         "fair_value": round(combined, 4) if reliable else None,
-        "diagnostic_fair_value": round(combined, 4) if combined else None,
-        "computed_fair_value": round(combined, 4) if combined else None,
+        "displayed_estimate": displayed,
+        "diagnostic_fair_value": displayed,
+        "computed_fair_value": displayed,
+        "estimate_explanation": explanation,
+        "combination_rules": combination_rules,
         "method": "growth_aware_combined_equity_value" if combined else "unavailable",
         "industry": industry,
         "models": models,

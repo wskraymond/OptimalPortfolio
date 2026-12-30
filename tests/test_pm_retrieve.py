@@ -153,6 +153,30 @@ class StatementAnalysisTests(unittest.TestCase):
         self.assertAlmostEqual(result["fcf_margin"], 0.25)
         self.assertAlmostEqual(result["revenue_growth"], 400.0 / 360.0 - 1.0)
 
+    def test_statements_are_organized_by_income_balance_and_cash_flow(self):
+        payload = _fundamental()
+        payload["fields"]["net_income_fy"] = {"value": [
+            {"value": 90.0, "end": "2024-09-28", "form": "10-K", "filed": "2024-11-01"},
+            {"value": 100.0, "end": "2025-09-27", "form": "10-K", "filed": "2025-10-31"},
+        ]}
+        payload["fields"]["equity_fy"] = {"value": [
+            {"value": 70.0, "end": "2025-09-27", "form": "10-K", "filed": "2025-10-31"},
+        ]}
+        payload["fields"]["assets_fy"] = {"value": [
+            {"value": 350.0, "end": "2025-09-27", "form": "10-K", "filed": "2025-10-31"},
+        ]}
+        result = analyze_statements(payload)
+        self.assertIn("income_statement", result["statements"])
+        self.assertIn("balance_sheet", result["statements"])
+        self.assertIn("cash_flow", result["statements"])
+        income_ends = [row["end"] for row in result["statements"]["income_statement"]["periods"]]
+        self.assertIn("2025-09-27", income_ends)
+        self.assertEqual(result["statements"]["income_statement"]["periods"][-1]["revenue"], 400.0)
+        self.assertEqual(result["revenue"], 400.0)
+        self.assertEqual(result["net_income"], 100.0)
+        self.assertEqual(result["statements"]["cash_flow"]["periods"][-1]["free_cash_flow"], 100.0)
+        self.assertIsNone(result["statements"]["balance_sheet"]["latest"].get("debt"))
+
     def test_missing_cash_flow_does_not_invent_free_cash_flow(self):
         payload = _fundamental(missing=["debt", "operating_cash_flow"])
         payload["fields"]["operating_cash_flow"] = None
@@ -187,7 +211,7 @@ class RetrieveLoopTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = FakeStore()
-        self.fetches = {"prices": 0, "fundamentals": 0, "units": 0}
+        self.fetches = {"prices": 0, "fundamentals": 0, "units": 0, "peers": 0}
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -210,7 +234,22 @@ class RetrieveLoopTests(unittest.TestCase):
             self.fetches["fundamentals"] += 1
             payload = _fundamental(ticker)
             payload["ticker"] = ticker
+            payload["sic"] = 6021 if ticker == "JPM" else 3571
+            payload["sic_description"] = "National Commercial Banks" if ticker == "JPM" else "Electronic Computers"
             return payload
+
+        def fetch_peers(ticker, fundamentals):
+            self.fetches["peers"] = self.fetches.get("peers", 0) + 1
+            return {
+                "ok": True,
+                "price_per_share": 210.0,
+                "peer_median_multiple": 18.0,
+                "company_ebitda": 12.0,
+                "peers": [{"ticker": "MSFT", "enterprise_to_ebitda": 18.0}],
+                "source": "yfinance.enterpriseToEbitda",
+                "source_url": "https://query2.finance.yahoo.com/v10/finance/quoteSummary/" + ticker,
+                "as_of": AS_OF,
+            }
 
         def fetch_units(ticker):
             self.fetches["units"] += 1
@@ -240,6 +279,7 @@ class RetrieveLoopTests(unittest.TestCase):
             "fetch_events": lambda ticker: [],
             "fetch_news": lambda ticker: [],
             "fetch_intraday": lambda ticker: {"bars": [], "source": "yahoo_chart", "as_of": AS_OF},
+            "fetch_peers": fetch_peers,
         }
 
     def test_retrieve_writes_source_and_as_of_from_fixed_fetchers(self):
@@ -262,6 +302,10 @@ class RetrieveLoopTests(unittest.TestCase):
         self.assertEqual(prov["source"], "yahoo_chart")
         self.assertEqual(prov["as_of"], AS_OF)
         self.assertEqual(self.fetches["units"], 0)
+        self.assertEqual(self.fetches["peers"], 1)
+        self.assertTrue((stored.get("peer_ev_ebitda") or {}).get("ok"))
+        self.assertEqual(stored["peer_ev_ebitda"]["source"], "yfinance.enterpriseToEbitda")
+        self.assertEqual(stored["peer_ev_ebitda"]["as_of"], AS_OF)
         package = result["package"]
         self.assertEqual(package["prices"]["source"], "yahoo_chart")
         self.assertEqual(package["fundamentals"]["source"], "sec_companyfacts")
@@ -320,6 +364,11 @@ class RetrieveLoopTests(unittest.TestCase):
         self.assertEqual(result["package"]["price"]["source"], "yahoo_chart")
         self.assertFalse(result["package"].get("refetched"))
         self.assertNotEqual(result["package"]["valuation"].get("method"), "sample")
+        self.assertEqual(self.fetches.get("peers"), 1)
+        valuation = result["package"]["valuation"]
+        self.assertIsNotNone(valuation.get("displayed_estimate"))
+        self.assertFalse(valuation.get("reliable_for_trade"))
+        self.assertTrue((valuation.get("models") or {}).get("ev_ebitda", {}).get("ok") or (valuation.get("peer_comparison") or {}).get("ok"))
 
     def test_valuation_without_stored_download_is_blocked(self):
         result = run_ticker_job(
@@ -350,7 +399,16 @@ class StoredValuationTests(unittest.TestCase):
         store = FakeStore()
         store.prices[("AAPL", "2026-12-29")] = {"ticker": "AAPL", "date": "2026-12-29", "close": 191.5}
         store.provenance[("AAPL", "2026-12-29")] = {"source": "yahoo_chart", "as_of": AS_OF}
-        store.fundamentals["AAPL"] = _fundamental()
+        payload = _fundamental()
+        payload["sic"] = 3571
+        payload["peer_ev_ebitda"] = {
+            "ok": True,
+            "price_per_share": 210.0,
+            "peer_median_multiple": 18.0,
+            "source": "yfinance.enterpriseToEbitda",
+            "as_of": AS_OF,
+        }
+        store.fundamentals["AAPL"] = payload
         result = value_from_store("AAPL", store)
         self.assertEqual(result["price"]["close"], 191.5)
         self.assertEqual(result["fundamental_source"], "sec_companyfacts")

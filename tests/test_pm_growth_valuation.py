@@ -134,6 +134,36 @@ class GrowthValuationTests(unittest.TestCase):
         self.assertIn("unrealized_potential", result)
         self.assertEqual(result["industry"]["primary"], "technology")
 
+    def test_technology_estimate_is_displayed_without_becoming_a_trade_input(self):
+        result = value_stock(self._tech_inputs())
+        self.assertIsNotNone(result.get("displayed_estimate"))
+        self.assertEqual(result["displayed_estimate"], result["diagnostic_fair_value"])
+        self.assertFalse(result["reliable_for_trade"])
+        self.assertIsNone(result["fair_value"])
+        self.assertTrue(result["models"]["fcff_dcf"]["ok"])
+        self.assertGreaterEqual(len(result["models"]["fcff_dcf"]["years"]), 10)
+        self.assertIn("combination_rules", result)
+        self.assertIn("fcff_dcf", result["combination_rules"]["weights"])
+        self.assertTrue(result["steady_business"]["ok"])
+        self.assertFalse(result["unrealized_potential"]["available"])
+        self.assertTrue(result["ten_year_return"]["ok"])
+        self.assertIn("growth", (result.get("estimate_explanation") or "").lower())
+
+    def test_finance_company_uses_residual_income_as_the_sector_model(self):
+        inputs = self._tech_inputs()
+        inputs["ticker"] = "JPM"
+        inputs["sic"] = 6021
+        inputs["equity"] = 300000000000
+        inputs["net_income"] = 45000000000
+        inputs["shares"] = 2800000000
+        inputs["price"] = 240.0
+        result = value_stock(inputs)
+        self.assertEqual(result["industry"]["primary"], "finance")
+        self.assertTrue(result["models"]["residual_income"]["ok"])
+        self.assertIsNotNone(result.get("displayed_estimate"))
+        self.assertEqual(result["combination_rules"]["weights"].get("residual_income"), 1.0)
+        self.assertNotIn("fcff_dcf", result["combination_rules"]["weights"])
+
     def test_complete_cashflow_model_is_not_a_sell_input_without_workbook_growth_source(self):
         inputs = self._tech_inputs()
         inputs["price"] = 345.67

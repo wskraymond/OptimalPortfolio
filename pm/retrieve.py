@@ -14,8 +14,10 @@ import sys
 from datetime import date, timedelta
 
 from pm.freedata import (
+    fetch_peer_ev_ebitda,
     fetch_sec_events,
     fetch_sec_fundamentals,
+    fetch_sec_profile,
     fetch_yahoo_nav,
     fetch_yahoo_news,
     fetch_yahoo_shares,
@@ -23,6 +25,7 @@ from pm.freedata import (
     load_sec_ticker_map,
     utc_now,
 )
+from pm.growth_valuation import classify_ticker
 from pm.marketstore import MarketStore
 from pm.prices import get_price_source
 from pm.units import fetch_tesla_unit_history
@@ -81,6 +84,15 @@ def default_fetchers():
         cik = cik_row["cik"]
         fundamentals = fetch_sec_fundamentals(ticker, cik)
         fundamentals["source_url"] = SEC_FACTS_URL.format(cik=f"{int(cik):010d}")
+        try:
+            profile = fetch_sec_profile(cik)
+            fundamentals["sic"] = profile.get("sic")
+            fundamentals["sic_description"] = profile.get("sic_description")
+            fundamentals["profile_source_url"] = profile.get("source_url")
+        except Exception as exc:
+            fundamentals["sic"] = None
+            fundamentals["sic_description"] = None
+            fundamentals["profile_error"] = str(exc)
         shares = ((fundamentals.get("fields") or {}).get("shares_outstanding") or {}).get("value")
         if ticker == "BRK-B" or shares is None:
             yahoo_shares = fetch_yahoo_shares(ticker)
@@ -128,6 +140,25 @@ def default_fetchers():
         from pm.intraday import fetch_yahoo_intraday
         return fetch_yahoo_intraday(ticker)
 
+    def fetch_peers(ticker, fundamentals):
+        if ticker in ETF_TICKERS:
+            return {"ok": False, "reason": "ETF valuation uses NAV, not peer EV/EBITDA.", "source": "yfinance.enterpriseToEbitda"}
+        fields = (fundamentals or {}).get("fields") or {}
+        shares = ((fields.get("shares_outstanding") or {}).get("value"))
+        debt = ((fields.get("debt") or {}).get("value"))
+        cash = ((fields.get("cash") or {}).get("value"))
+        industry = classify_ticker(ticker, sic=(fundamentals or {}).get("sic"))
+        peers = {
+            "technology": ["AAPL", "MSFT", "GOOGL", "AVGO"],
+            "retail_consumer": ["CL", "PG", "KO"],
+            "automobile": ["TSLA", "TM", "GM", "F"],
+            "finance": ["BRK-B", "JPM", "BAC", "WFC"],
+            "general": [],
+        }.get(industry.get("primary"), [])
+        result = fetch_peer_ev_ebitda(ticker, peers, shares, debt, cash)
+        result["source_url"] = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/" + ticker
+        return result
+
     return {
         "fetch_prices": fetch_prices,
         "fetch_fundamentals": fetch_fundamentals,
@@ -135,6 +166,7 @@ def default_fetchers():
         "fetch_events": fetch_events,
         "fetch_news": fetch_yahoo_news,
         "fetch_intraday": fetch_intraday,
+        "fetch_peers": fetch_peers,
     }
 
 
@@ -219,7 +251,20 @@ def retrieve_and_store(ticker, store, years=6, fetchers=None, include_intraday=F
                 "as_of": fundamentals.get("as_of"),
                 "fields": fundamentals.get("fields") or {},
                 "missing_fields": fundamentals.get("missing_fields") or [],
+                "sic": fundamentals.get("sic"),
+                "sic_description": fundamentals.get("sic_description"),
+                "profile_source_url": fundamentals.get("profile_source_url"),
             })
+            if fetchers.get("fetch_peers"):
+                try:
+                    stored["peer_ev_ebitda"] = fetchers["fetch_peers"](ticker, stored)
+                except Exception as exc:
+                    stored["peer_ev_ebitda"] = {
+                        "ok": False,
+                        "reason": str(exc),
+                        "source": "yfinance.enterpriseToEbitda",
+                        "as_of": utc_now(),
+                    }
             store.insert_fundamental(stored)
             report["fundamentals"] = {
                 "source": stored.get("source"),
@@ -341,6 +386,9 @@ def stored_snapshot(store, ticker):
             "entity": fundamental.get("entity"),
             "missing_fields": fundamental.get("missing_fields") or [],
             "fields": fundamental.get("fields") or {},
+            "sic": fundamental.get("sic"),
+            "sic_description": fundamental.get("sic_description"),
+            "peer_ev_ebitda": fundamental.get("peer_ev_ebitda"),
         },
         "units": [
             {

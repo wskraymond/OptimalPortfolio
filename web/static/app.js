@@ -638,35 +638,38 @@
         " · source " + stored.price.source +
         " · as of " + stored.price.as_of));
     }
-    box.appendChild(el("h3", "Stored financial statements"));
     const fields = statements.fields || {};
-    const stmtTable = el("table");
-    fillTable(stmtTable, ["Field", "Value", "Period end", "Form", "Filed"],
-      ["revenue", "net_income", "equity", "assets", "cash", "debt", "operating_cash_flow", "eps_diluted", "shares_outstanding"].map((name) => {
-        const cell = statementCell(fields, name);
-        return {
-          cells: [
-            name,
-            analysis[name] != null ? analysis[name] : cell.value,
-            cell.end,
-            cell.form,
-            cell.filed,
-          ],
-        };
-      }), { textCols: [0, 2, 3, 4] });
-    const stmtWrap = el("div", null, "scroll");
-    stmtWrap.appendChild(stmtTable);
-    box.appendChild(stmtWrap);
+    const organized = analysis.statements || {};
+    const show = (v) => (v === null || v === undefined ? "missing" : v);
+    box.appendChild(el("h3", "Income statement"));
+    const income = ((organized.income_statement || {}).periods) || [];
+    const incomeTable = el("table");
+    fillTable(incomeTable, ["Period end", "Revenue", "Operating income", "Net income", "Diluted EPS", "Filed"],
+      income.map((row) => ({ cells: [row.end, show(row.revenue), show(row.operating_income), show(row.net_income), show(row.eps_diluted), row.filed || ""] })),
+      { textCols: [0, 5] });
+    box.appendChild(incomeTable);
 
-    const fy = ((fields.revenue_fy || {}).value) || [];
-    if (fy.length) {
-      box.appendChild(el("h3", "Annual revenue"));
-      const fyTable = el("table");
-      fillTable(fyTable, ["Period end", "Revenue", "Filed", "Form"],
-        fy.map((row) => ({ cells: [row.end, row.value, row.filed, row.form] })),
-        { textCols: [0, 2, 3] });
-      box.appendChild(fyTable);
-    }
+    box.appendChild(el("h3", "Balance sheet"));
+    const balance = ((organized.balance_sheet || {}).periods) || [];
+    const balanceTable = el("table");
+    fillTable(balanceTable, ["Period end", "Assets", "Equity", "Cash", "Debt", "Filed"],
+      balance.map((row) => ({ cells: [row.end, show(row.assets), show(row.equity), show(row.cash), show(row.debt), row.filed || ""] })),
+      { textCols: [0, 5] });
+    box.appendChild(balanceTable);
+    const latestBalance = (organized.balance_sheet || {}).latest || {};
+    box.appendChild(el("p", "Latest stored balance sheet · assets " + show(latestBalance.assets) +
+      " · equity " + show(latestBalance.equity) +
+      " · cash " + show(latestBalance.cash) +
+      " · debt " + show(latestBalance.debt) +
+      " · shares " + show(latestBalance.shares_outstanding)));
+
+    box.appendChild(el("h3", "Cash flow statement"));
+    const cashflow = ((organized.cash_flow || {}).periods) || [];
+    const cashTable = el("table");
+    fillTable(cashTable, ["Period end", "Operating cash flow", "Capex", "Free cash flow", "Filed"],
+      cashflow.map((row) => ({ cells: [row.end, show(row.operating_cash_flow), show(row.capex), show(row.free_cash_flow), row.filed || ""] })),
+      { textCols: [0, 4] });
+    box.appendChild(cashTable);
 
     box.appendChild(el("h3", "Analysis"));
     const analysisTable = el("table");
@@ -677,6 +680,7 @@
       { cells: ["FCF margin", analysis.fcf_margin != null ? analysis.fcf_margin : "missing"] },
       { cells: ["Revenue growth", analysis.revenue_growth != null ? analysis.revenue_growth : "missing"] },
       { cells: ["Debt", analysis.debt != null ? analysis.debt : "missing"] },
+      { cells: ["SIC", analysis.sic || statements.sic || "missing"] },
     ], { textCols: [0] });
     box.appendChild(analysisTable);
     if ((analysis.missing_fields || []).length) {
@@ -720,17 +724,31 @@
       box.appendChild(el("p", valued.reason, "msg err"));
       return;
     }
+    const industry = valuation.industry || {};
+    box.appendChild(el("p", "Sector " + (industry.label || industry.primary || "missing") +
+      (industry.sic ? " · SIC " + industry.sic : "") +
+      (industry.sic_description ? " · " + industry.sic_description : "")));
+    if (industry.reason) box.appendChild(el("p", industry.reason, "muted"));
     box.appendChild(el("p", "Market close " + (price.close != null ? price.close : "missing") +
-      " · fair value " + (valuation.fair_value != null ? valuation.fair_value : "unavailable") +
-      " · diagnostic " + (valuation.diagnostic_fair_value != null ? valuation.diagnostic_fair_value : "unavailable") +
-      " · method " + (valuation.method || "unavailable") +
+      " · displayed estimate " + (valuation.displayed_estimate != null ? valuation.displayed_estimate : "unavailable") +
+      " · trade fair value " + (valuation.fair_value != null ? valuation.fair_value : "unavailable") +
       " · reliable for trade " + String(!!valuation.reliable_for_trade)));
-    if (valuation.reason) box.appendChild(el("p", valuation.reason, "muted"));
+    if (valuation.estimate_explanation) box.appendChild(el("p", valuation.estimate_explanation));
+    if (valuation.trade_note) box.appendChild(el("p", valuation.trade_note, "muted"));
+    else if (valuation.reason) box.appendChild(el("p", valuation.reason, "muted"));
     if (valuation.wacc) {
       box.appendChild(el("p", "WACC " + valuation.wacc.wacc +
         " · cost of equity " + valuation.wacc.cost_of_equity +
         " · beta " + ((valuation.inputs || {}).beta) +
-        " · risk-free " + ((valuation.inputs || {}).risk_free_pct)));
+        " · risk-free " + ((valuation.inputs || {}).risk_free_pct) +
+        " · ERP " + valuation.wacc.erp));
+    }
+    const rules = valuation.combination_rules || {};
+    if (rules.rule) {
+      box.appendChild(el("h3", "Combination rules"));
+      box.appendChild(el("p", rules.rule));
+      const weights = rules.applied_weights || rules.weights || valuation.model_weights || {};
+      box.appendChild(el("p", "Applied weights: " + Object.keys(weights).map((name) => name + " " + Number(weights[name]).toFixed(2)).join(" · ")));
     }
     const models = valuation.models || {};
     const modelTable = el("table");
@@ -740,6 +758,52 @@
       })), { textCols: [0, 1, 3] });
     box.appendChild(el("h3", "Valuation models"));
     box.appendChild(modelTable);
+
+    const growthYears = ((models.fcff_dcf || {}).years) || ((models.unit_dcf || {}).years) || [];
+    if (growthYears.length) {
+      box.appendChild(el("h3", "Projected free cash flow and growth"));
+      const yearTable = el("table");
+      fillTable(yearTable, ["Year", "Growth", "Free cash flow", "Present value"],
+        growthYears.map((row) => ({ cells: [row.year, row.growth, row.fcf, row.pv_fcf] })),
+        { textCols: [] });
+      box.appendChild(yearTable);
+    }
+    const riYears = ((models.residual_income || {}).years) || [];
+    if (riYears.length) {
+      box.appendChild(el("h3", "Projected residual income"));
+      const riTable = el("table");
+      fillTable(riTable, ["Year", "Book equity", "ROE", "Residual income"],
+        riYears.map((row) => ({ cells: [row.year, row.book, row.roe, row.residual_income] })),
+        { textCols: [] });
+      box.appendChild(riTable);
+    }
+    const steady = valuation.steady_business || {};
+    const growth = valuation.realizable_growth || {};
+    const unrealized = valuation.unrealized_potential || {};
+    box.appendChild(el("h3", "Steady business, achievable growth, and unrealized potential"));
+    box.appendChild(el("p", "Steady existing business " + (steady.ok ? steady.price_per_share : (steady.reason || "missing"))));
+    box.appendChild(el("p", "Achievable growth start " + (growth.start_growth != null ? growth.start_growth : "missing") +
+      " · revenue CAGR " + (growth.revenue_cagr != null ? growth.revenue_cagr : "missing") +
+      " · " + (growth.fade || "")));
+    box.appendChild(el("p", "Unrealized potential " + (unrealized.available ? unrealized.value : (unrealized.reason || "not included"))));
+    const ten = valuation.ten_year_return || {};
+    box.appendChild(el("h3", "10-year forward return"));
+    box.appendChild(el("p", ten.ok
+      ? ("Total " + ten.total_return + " · annualized " + ten.annualized_return + " · " + (ten.assumption || ""))
+      : (ten.reason || "missing")));
+    const peer = models.ev_ebitda || {};
+    box.appendChild(el("h3", "Peer comparison"));
+    if (peer.ok) {
+      box.appendChild(el("p", "Peer EV/EBITDA estimate " + peer.price_per_share +
+        " · median multiple " + peer.peer_median_multiple +
+        " · source " + (peer.source || "missing") +
+        " · as of " + (peer.as_of || "missing")));
+      if ((peer.peers || []).length) {
+        box.appendChild(el("p", peer.peers.map((row) => row.ticker + " " + row.enterprise_to_ebitda).join(" · ")));
+      }
+    } else {
+      box.appendChild(el("p", peer.reason || "Peer EV/EBITDA was not stored during download.", "muted"));
+    }
     if ((valuation.missing_fields || valued.missing_fields || []).length) {
       box.appendChild(el("p", "Missing: " + (valuation.missing_fields || valued.missing_fields).join(", "), "muted"));
     }

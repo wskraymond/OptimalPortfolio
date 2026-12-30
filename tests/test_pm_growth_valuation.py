@@ -63,10 +63,18 @@ class WorkbookFadeTests(unittest.TestCase):
         self.assertAlmostEqual(rates[4], 0.10)
         self.assertAlmostEqual(rates[5], 0.05)
 
-    def test_tesla_is_classified_as_automobile_plus_technology(self):
-        result = classify_ticker("TSLA")
-        self.assertEqual(result["families"], ["automobile", "technology"])
-        self.assertTrue(result["hybrid"])
+    def test_industry_comes_from_stored_sic_not_the_ticker_name(self):
+        apple = classify_ticker("AAPL", sic=3571, sic_description="Electronic Computers")
+        self.assertEqual(apple["primary"], "technology")
+        self.assertFalse(apple["hybrid"])
+        self.assertIn("SIC", apple["reason"])
+        tesla = classify_ticker("TSLA", sic=3711, sic_description="Motor Vehicles & Passenger Car Bodies")
+        self.assertEqual(tesla["primary"], "automobile")
+        self.assertEqual(tesla["families"], ["automobile"])
+        self.assertFalse(tesla["hybrid"])
+        unnamed = classify_ticker("AAPL")
+        self.assertEqual(unnamed["primary"], "general")
+        self.assertNotIn("known business", unnamed["reason"])
 
 
 class GrowthValuationTests(unittest.TestCase):
@@ -99,6 +107,8 @@ class GrowthValuationTests(unittest.TestCase):
             "net_income": 132175000000,
             "unit_volume_fy": None,
             "fcf_per_unit": None,
+            "sic": 3571,
+            "sic_description": "Electronic Computers",
         }
 
     def test_missing_shares_does_not_invent_a_fair_value(self):

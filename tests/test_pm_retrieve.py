@@ -395,6 +395,27 @@ class RetrieveLoopTests(unittest.TestCase):
 
 
 class StoredValuationTests(unittest.TestCase):
+    def test_value_from_store_uses_units_when_the_ticker_has_them(self):
+        store = FakeStore()
+        store.prices[("GM", "2026-12-29")] = {"ticker": "GM", "date": "2026-12-29", "close": 50.0}
+        store.provenance[("GM", "2026-12-29")] = {"source": "yahoo_chart", "as_of": AS_OF}
+        payload = _fundamental("GM")
+        payload["sic"] = 3711
+        payload["sic_description"] = "Motor Vehicles & Passenger Car Bodies"
+        payload["fields"]["net_income_fy"] = {"value": [{"value": 100.0, "end": "2025-09-27"}]}
+        payload["fields"]["equity_fy"] = {"value": [{"value": 70.0, "end": "2025-09-27"}]}
+        store.fundamentals["GM"] = payload
+        store.units["GM"] = [
+            {"ticker": "GM", "period_end": "2024-FY", "production": 1000.0, "deliveries": 900.0, "source": "stored", "as_of": AS_OF},
+            {"ticker": "GM", "period_end": "2025-FY", "production": 1100.0, "deliveries": 1000.0, "source": "stored", "as_of": AS_OF},
+        ]
+        result = value_from_store("GM", store)
+        valuation = result["valuation"]
+        self.assertEqual(valuation["industry"]["primary"], "automobile")
+        self.assertEqual(valuation["industry"]["sic"], 3711)
+        self.assertTrue((valuation.get("models") or {}).get("unit_dcf", {}).get("ok") or valuation["realizable_growth"].get("production_growth") is not None)
+        self.assertFalse(result["refetched"])
+
     def test_value_from_store_reads_cassandra_rows_only(self):
         store = FakeStore()
         store.prices[("AAPL", "2026-12-29")] = {"ticker": "AAPL", "date": "2026-12-29", "close": 191.5}

@@ -30,15 +30,6 @@ FAMILY_WEIGHTS = {
     "finance": {"residual_income": 1.00},
     "general": {"fcff_dcf": 0.70, "residual_income": 0.30},
 }
-TICKER_INDUSTRY = {
-    "AAPL": {"primary": "technology", "families": ["technology"], "hybrid": False},
-    "MSFT": {"primary": "technology", "families": ["technology"], "hybrid": False},
-    "CL": {"primary": "retail_consumer", "families": ["retail_consumer"], "hybrid": False},
-    "BRK-B": {"primary": "finance", "families": ["finance"], "hybrid": False},
-    "TSLA": {"primary": "automobile", "families": ["automobile", "technology"], "hybrid": True},
-}
-
-
 def _finite(value):
     try:
         number = float(value)
@@ -74,22 +65,6 @@ def industry_from_sic(sic):
 
 
 def classify_ticker(ticker, sic=None, sic_description=None):
-    known = TICKER_INDUSTRY.get((ticker or "").upper())
-    if known:
-        families = list(known["families"])
-        return {
-            "primary": known["primary"],
-            "families": families,
-            "hybrid": bool(known["hybrid"]),
-            "label": " + ".join(families),
-            "sic": sic,
-            "sic_description": sic_description,
-            "reason": (
-                "Tesla is treated as a hybrid automobile plus technology case, matching the workbook comparison of auto and technology peers."
-                if known["hybrid"]
-                else "Industry family is taken from the holding's known business."
-            ),
-        }
     family = industry_from_sic(sic) or "general"
     return {
         "primary": family,
@@ -98,10 +73,11 @@ def classify_ticker(ticker, sic=None, sic_description=None):
         "label": family,
         "sic": sic,
         "sic_description": sic_description,
+        "ticker": (ticker or "").upper(),
         "reason": (
             "Industry family is taken from the stored SEC SIC code."
             if sic not in (None, "")
-            else "No dedicated industry family is stored for this ticker."
+            else "No stored SEC SIC code is available, so the general industry family is used."
         ),
     }
 

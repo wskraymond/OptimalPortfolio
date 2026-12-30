@@ -92,8 +92,8 @@ def value_from_store(ticker, store):
         # Peer multiples are displayed from the stored download. They are not
         # folded into the trade combination on this tab.
         inputs["peer_ev_ebitda"] = None
-        if ticker == "TSLA":
-            units = store.load_unit_observations(ticker)
+        units = store.load_unit_observations(ticker) if hasattr(store, "load_unit_observations") else []
+        if units:
             production_fy, delivery_fy = _stored_unit_series(units)
             inputs["unit_volume_fy"] = production_fy or None
             latest_delivery = delivery_fy[-1]["value"] if delivery_fy else None

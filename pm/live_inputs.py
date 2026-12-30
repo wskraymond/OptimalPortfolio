@@ -282,7 +282,7 @@ def load_live_bundle(store=None, rules=None):
                         "technology": ["AAPL", "MSFT", "GOOGL", "AVGO"],
                         "retail_consumer": ["CL", "PG", "KO"],
                         "automobile": ["TSLA", "TM", "GM", "F"],
-                    }.get((classify_ticker(ticker) or {}).get("primary"), [])
+                    }.get((classify_ticker(ticker, sic=(fundamental or {}).get("sic")) or {}).get("primary"), [])
                     try:
                         inputs["peer_ev_ebitda"] = fetch_peer_ev_ebitda(ticker, peers, inputs.get("shares"), inputs.get("debt"), inputs.get("cash"))
                     except Exception as exc:

@@ -7,8 +7,45 @@ from cassandra.cluster import Cluster
 from cassandra.query import SimpleStatement
 
 
+_CACHED_HOST = None
+
+
+def _cassandra_accepts(host):
+    cluster = None
+    try:
+        cluster = Cluster(
+            [host],
+            port=int(os.environ.get("OP_CASSANDRA_PORT", "9042")),
+            connect_timeout=3,
+        )
+        cluster.connect()
+        return True
+    except Exception:
+        return False
+    finally:
+        if cluster is not None:
+            cluster.shutdown()
+
+
 def cassandra_host():
-    return os.environ.get("OP_CASSANDRA_HOST", "127.0.0.1")
+    """Return the Cassandra host used by retrieve, statements, valuation, and paper trading.
+
+    OP_CASSANDRA_HOST wins when set. Otherwise prefer host.docker.internal, which is
+    how the Docker dashboard reaches Cassandra published on the Mac. Fall back to
+    127.0.0.1 when that gateway does not accept a Cassandra connection.
+    """
+    global _CACHED_HOST
+    explicit = (os.environ.get("OP_CASSANDRA_HOST") or "").strip()
+    if explicit:
+        return explicit
+    if _CACHED_HOST:
+        return _CACHED_HOST
+    for host in ("host.docker.internal", "127.0.0.1"):
+        if _cassandra_accepts(host):
+            _CACHED_HOST = host
+            return host
+    _CACHED_HOST = "host.docker.internal"
+    return _CACHED_HOST
 
 
 def utcnow():

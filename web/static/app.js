@@ -729,6 +729,12 @@
       (industry.sic ? " · SIC " + industry.sic : "") +
       (industry.sic_description ? " · " + industry.sic_description : "")));
     if (industry.reason) box.appendChild(el("p", industry.reason, "muted"));
+    const choice = valued.choice || pkg.choice || {};
+    const chosenFamilies = (industry.families || []).length && (industry.reason || "").includes("Valuation tab")
+      ? industry.families
+      : (choice.families || []);
+    box.appendChild(el("p", "Chosen industries " + (chosenFamilies.length ? chosenFamilies.join(" + ") : "SIC default") +
+      " · selected models " + (((valuation.combination_rules || {}).selected_models || []).length ? valuation.combination_rules.selected_models.join(", ") : "sector default")));
     box.appendChild(el("p", "Market close " + (price.close != null ? price.close : "missing") +
       " · displayed estimate " + (valuation.displayed_estimate != null ? valuation.displayed_estimate : "unavailable") +
       " · trade fair value " + (valuation.fair_value != null ? valuation.fair_value : "unavailable") +
@@ -748,7 +754,8 @@
       box.appendChild(el("h3", "Combination rules"));
       box.appendChild(el("p", rules.rule));
       const weights = rules.applied_weights || rules.weights || valuation.model_weights || {};
-      box.appendChild(el("p", "Applied weights: " + Object.keys(weights).map((name) => name + " " + Number(weights[name]).toFixed(2)).join(" · ")));
+      const weightText = Object.keys(weights).map((name) => name + " " + Number(weights[name]).toFixed(2)).join(" · ");
+      box.appendChild(el("p", "Applied weights: " + (weightText || "none")));
     }
     const models = valuation.models || {};
     const modelTable = el("table");
@@ -759,7 +766,9 @@
     box.appendChild(el("h3", "Valuation models"));
     box.appendChild(modelTable);
 
-    const growthYears = ((models.fcff_dcf || {}).years) || ((models.unit_dcf || {}).years) || [];
+    const selectedModels = ((valuation.combination_rules || {}).selected_models) || [];
+    const useModel = (name) => !selectedModels.length || selectedModels.includes(name);
+    const growthYears = useModel("fcff_dcf") ? ((models.fcff_dcf || {}).years || []) : (useModel("unit_dcf") ? ((models.unit_dcf || {}).years || []) : []);
     if (growthYears.length) {
       box.appendChild(el("h3", "Projected free cash flow and growth"));
       const yearTable = el("table");
@@ -768,7 +777,7 @@
         { textCols: [] });
       box.appendChild(yearTable);
     }
-    const riYears = ((models.residual_income || {}).years) || [];
+    const riYears = useModel("residual_income") ? ((models.residual_income || {}).years || []) : [];
     if (riYears.length) {
       box.appendChild(el("h3", "Projected residual income"));
       const riTable = el("table");
@@ -781,7 +790,7 @@
     const growth = valuation.realizable_growth || {};
     const unrealized = valuation.unrealized_potential || {};
     box.appendChild(el("h3", "Steady business, achievable growth, and unrealized potential"));
-    box.appendChild(el("p", "Steady existing business " + (steady.ok ? steady.price_per_share : (steady.reason || "missing"))));
+    box.appendChild(el("p", "Steady existing business " + (!useModel("steady_business") ? "not selected" : (steady.ok ? steady.price_per_share : (steady.reason || "missing")))));
     box.appendChild(el("p", "Achievable growth start " + (growth.start_growth != null ? growth.start_growth : "missing") +
       " · revenue CAGR " + (growth.revenue_cagr != null ? growth.revenue_cagr : "missing") +
       " · " + (growth.fade || "")));
@@ -809,18 +818,46 @@
     }
   }
 
-  async function runValuation() {
+  function checkedValues(name) {
+    return Array.from(document.querySelectorAll('input[name="' + name + '"]:checked')).map((box) => box.value);
+  }
+
+  function setChecked(name, values) {
+    const wanted = new Set(values || []);
+    document.querySelectorAll('input[name="' + name + '"]').forEach((box) => { box.checked = wanted.has(box.value); });
+  }
+
+  async function loadValuationChoice() {
     const ticker = ($("val-ticker").value || "").trim();
+    if (!ticker) return;
+    try {
+      const choice = await api("pm/valuation_choice?ticker=" + encodeURIComponent(ticker));
+      setChecked("val-family", choice.families || []);
+      setChecked("val-model", choice.models || []);
+    } catch (e) {
+      setChecked("val-family", []);
+      setChecked("val-model", []);
+    }
+  }
+
+  async function runValuation(save) {
+    const ticker = ($("val-ticker").value || "").trim();
+    const families = checkedValues("val-family");
+    const models = checkedValues("val-model");
     setMsg("val-status", "Valuing " + ticker + " from stored downloaded data…");
     $("val-run").disabled = true;
+    if ($("val-save")) $("val-save").disabled = true;
     try {
-      const result = await api("pm/retrieve", { method: "POST", body: JSON.stringify({ ticker, mode: "valuation" }) });
+      const result = await api("pm/retrieve", { method: "POST", body: JSON.stringify({
+        ticker, mode: "valuation", families, models, save: !!save,
+      }) });
       renderValuation(result);
-      setMsg("val-status", "Valuation finished: " + result.terminal_state + ". Stored data was used; nothing was refetched.");
+      setMsg("val-status", "Valuation finished: " + result.terminal_state + ". Stored data was used; nothing was refetched." + (save ? " Choice saved for " + ticker + "." : ""));
     } catch (e) {
       setMsg("val-status", "Valuation failed: " + e.message, true);
     } finally {
       $("val-run").disabled = false;
+      if ($("val-save")) $("val-save").disabled = false;
     }
   }
 
@@ -829,7 +866,12 @@
   }
 
   function setupValuation() {
-    $("val-run").addEventListener("click", runValuation);
+    $("val-run").addEventListener("click", () => runValuation(false));
+    $("val-save").addEventListener("click", () => runValuation(true));
+    $("val-sic-default").addEventListener("click", () => setChecked("val-family", []));
+    $("val-model-default").addEventListener("click", () => setChecked("val-model", []));
+    $("val-ticker").addEventListener("change", loadValuationChoice);
+    $("val-ticker").addEventListener("blur", loadValuationChoice);
   }
 
   function setupDecisions() {

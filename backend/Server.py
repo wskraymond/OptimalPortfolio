@@ -170,7 +170,15 @@ def pm_retrieve():
         if mode not in ("retrieve", "statements", "valuation"):
             return jsonify({"error": "mode must be retrieve, statements, or valuation"}), 400
         runs_dir = os.environ.get("OP_PM_RUNS_DIR") or os.path.join(ROOT, "pm", "runs")
-        result = run_ticker_job(ticker, mode=mode, runs_dir=runs_dir, include_intraday=False)
+        result = run_ticker_job(
+            ticker,
+            mode=mode,
+            runs_dir=runs_dir,
+            include_intraday=False,
+            families=body.get("families"),
+            models=body.get("models"),
+            save_choice=bool(body.get("save")),
+        )
         return jsonify(result)
     except Exception as e:
         return jsonify({"error": str(e)}), 500
@@ -194,6 +202,20 @@ def pm_statements():
             "analysis": analyze_statements(fundamental),
             "refetched": False,
         })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.get("/api/pm/valuation_choice")
+def pm_valuation_choice():
+    try:
+        from pm.marketstore import MarketStore
+        from pm.retrieve import normalize_ticker
+        ticker = normalize_ticker(request.args.get("ticker", ""))
+        market = MarketStore(host=store_host)
+        choice = market.load_valuation_choice(ticker)
+        market.close()
+        return jsonify(choice or {"ticker": ticker, "families": [], "models": []})
     except Exception as e:
         return jsonify({"error": str(e)}), 400
 

@@ -395,7 +395,7 @@ def dashboard():
 
 # ---------------------------------------------------------------- backend API proxy
 backend_http = requests.Session()
-GET_ENDPOINTS = {"positions", "covariance", "betas", "tangent", "tangent_detail", "risk", "data_status", "fundamentals", "pm/latest", "pm/paper/latest", "unit_path", "intraday_risk", "pm/statements", "pm/valuation"}
+GET_ENDPOINTS = {"positions", "covariance", "betas", "tangent", "tangent_detail", "risk", "data_status", "fundamentals", "pm/latest", "pm/paper/latest", "unit_path", "intraday_risk", "pm/statements", "pm/valuation", "pm/valuation_choice"}
 POST_ENDPOINTS = {"update_input", "update_params", "pm/run", "pm/paper/run", "pm/retrieve"}
 
 

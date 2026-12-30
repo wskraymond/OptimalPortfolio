@@ -30,6 +30,26 @@ FAMILY_WEIGHTS = {
     "finance": {"residual_income": 1.00},
     "general": {"fcff_dcf": 0.70, "residual_income": 0.30},
 }
+INDUSTRY_FAMILIES = ("automobile", "technology", "retail_consumer", "finance", "general")
+SELECTABLE_MODELS = ("unit_dcf", "fcff_dcf", "residual_income", "steady_business")
+
+
+def normalize_families(families):
+    wanted = set()
+    for name in families or []:
+        family = str(name or "").strip().lower()
+        if family in INDUSTRY_FAMILIES:
+            wanted.add(family)
+    return [family for family in INDUSTRY_FAMILIES if family in wanted]
+
+
+def normalize_models(models):
+    chosen = []
+    for name in models or []:
+        model = str(name or "").strip().lower()
+        if model in SELECTABLE_MODELS and model not in chosen:
+            chosen.append(model)
+    return chosen
 def _finite(value):
     try:
         number = float(value)
@@ -318,6 +338,16 @@ def _confidence(inputs, fcf_fy):
 def value_stock(inputs):
     ticker = (inputs.get("ticker") or "").upper()
     industry = classify_ticker(ticker, sic=inputs.get("sic"), sic_description=inputs.get("sic_description"))
+    chosen_families = normalize_families(inputs.get("industry_families"))
+    selected_models = normalize_models(inputs.get("selected_models"))
+    customized = bool(chosen_families or selected_models)
+    if chosen_families:
+        industry = dict(industry)
+        industry["families"] = chosen_families
+        industry["primary"] = chosen_families[0]
+        industry["hybrid"] = len(chosen_families) > 1
+        industry["label"] = " + ".join(chosen_families)
+        industry["reason"] = "Industry families were chosen on the Valuation tab from the stored download."
     missing = []
     price = _finite(inputs.get("price"))
     shares = _finite(inputs.get("shares"))
@@ -327,14 +357,16 @@ def value_stock(inputs):
         missing.append("shares")
     fcf_fy = _aligned_fcf(inputs.get("operating_cash_flow_fy"), inputs.get("capex_fy"))
     base_fcf = _latest(fcf_fy)
-    if industry["primary"] != "finance":
+    wants_cashflow = industry["primary"] != "finance" or "fcff_dcf" in selected_models or "unit_dcf" in selected_models or "steady_business" in selected_models
+    wants_finance = industry["primary"] == "finance" or "residual_income" in selected_models or "finance" in industry["families"]
+    if wants_cashflow:
         if not inputs.get("operating_cash_flow_fy"):
             missing.append("operating_cash_flow")
         if not inputs.get("capex_fy"):
             missing.append("capex")
         if base_fcf is None:
             missing.append("free_cash_flow")
-    if industry["primary"] == "finance":
+    if wants_finance and industry["primary"] == "finance" and not selected_models:
         if _finite(inputs.get("equity")) is None:
             missing.append("equity")
         if _finite(inputs.get("net_income")) is None:
@@ -361,11 +393,13 @@ def value_stock(inputs):
         )
         if start_growth is None:
             start_growth = unit_start
-        if industry["primary"] != "finance":
+        if wants_cashflow:
             models["fcff_dcf"] = _dcf_from_base(
                 base_fcf, start_growth, wacc_info["wacc"], wacc_info["terminal_growth"],
                 shares, _finite(inputs.get("debt")), _finite(inputs.get("cash")),
             )
+        else:
+            models["fcff_dcf"] = {"ok": False, "reason": "FCFF DCF is not part of the finance default. Select it to run it."}
         models["residual_income"] = _residual_income(inputs, wacc_info["cost_of_equity"], start_growth)
         models["steady_business"] = _steady_state(
             base_fcf, wacc_info["wacc"], wacc_info["terminal_growth"], shares,
@@ -378,12 +412,19 @@ def value_stock(inputs):
         models["steady_business"] = {"ok": False, "reason": "WACC or free cash flow is missing."}
 
     weights = {}
-    for family in industry["families"]:
-        for key, weight in (FAMILY_WEIGHTS.get(family) or FAMILY_WEIGHTS["general"]).items():
-            weights[key] = weights.get(key, 0.0) + weight
+    if selected_models:
+        for key in selected_models:
+            weights[key] = 1.0
+    else:
+        for family in industry["families"]:
+            for key, weight in (FAMILY_WEIGHTS.get(family) or FAMILY_WEIGHTS["general"]).items():
+                weights[key] = weights.get(key, 0.0) + weight
     usable = {key: models[key] for key in weights if models.get(key, {}).get("ok")}
     combined = None
-    if usable and not missing:
+    # A selected model with missing inputs stays out of the estimate. Other
+    # selected models can still combine. Do not invent the missing inputs.
+    combine_missing = [] if selected_models else missing
+    if usable and not combine_missing:
         total_w = sum(weights[key] for key in usable) or 1.0
         combined = sum(models[key]["price_per_share"] * weights[key] for key in usable) / total_w
     confidence = _confidence(inputs, fcf_fy)
@@ -411,7 +452,7 @@ def value_stock(inputs):
     finance_ok = industry["primary"] == "finance" and bool((models.get("residual_income") or {}).get("ok"))
     production_growth_ok = _finite(inputs.get("production_growth")) is not None
     reconciled = (not require_reconciliation) or (workbook_unit_ok and production_growth_ok) or finance_ok
-    reliable = bool(combined and combined > 0 and confidence["label"] != "Low" and not missing and cashflow_ok and reconciled)
+    reliable = bool(combined and combined > 0 and confidence["label"] != "Low" and not missing and cashflow_ok and reconciled and not customized)
     steady = models.get("steady_business") or {}
     unrealized = {
         "available": False,
@@ -433,6 +474,9 @@ def value_stock(inputs):
         ),
         "sector": industry["primary"],
         "hybrid": industry["hybrid"],
+        "families": list(industry["families"]),
+        "selected_models": selected_models,
+        "customized": customized,
     }
     displayed = round(combined, 4) if combined else None
     explanation = None
@@ -445,7 +489,9 @@ def value_stock(inputs):
         )
         if not reliable:
             explanation += " This estimate is displayed for review and is not reliable enough to trade."
-        if industry["primary"] != "automobile":
+        if customized:
+            explanation += " The industry or model choice was set on the Valuation tab, so this estimate is not a trade input."
+        if "automobile" not in industry["families"]:
             explanation += " Production units are not required for this sector model."
     result = {
         "available": reliable,

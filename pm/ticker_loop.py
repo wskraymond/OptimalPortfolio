@@ -19,6 +19,9 @@ def run_ticker_job(
     years=6,
     include_intraday=False,
     max_attempts=3,
+    families=None,
+    models=None,
+    save_choice=False,
 ):
     runs_dir = runs_dir or os.environ.get("OP_PM_RUNS_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "runs")
     os.makedirs(runs_dir, exist_ok=True)
@@ -64,7 +67,10 @@ def run_ticker_job(
             run_store.save_state(state)
             run_store.append_trace("attempt_started", {"attempt": attempt, "mode": mode, "ticker": normalized})
             try:
-                package = _execute(harness, run_store, run_id, normalized, mode)
+                package = _execute(
+                    harness, run_store, run_id, normalized, mode,
+                    families=families, models=models, save_choice=save_choice,
+                )
             except ToolError as exc:
                 if exc.retryable and attempt < contract["max_attempts"]:
                     work_order = {
@@ -111,7 +117,7 @@ def run_ticker_job(
             store.close()
 
 
-def _execute(harness, run_store, run_id, ticker, mode):
+def _execute(harness, run_store, run_id, ticker, mode, families=None, models=None, save_choice=False):
     package = {
         "ticker": ticker,
         "mode": mode,
@@ -163,7 +169,12 @@ def _execute(harness, run_store, run_id, ticker, mode):
 
     if mode == "valuation":
         mark_node(run_store, "valuation", "running")
-        valued = harness.call("value_from_stored_data", {"ticker": ticker})
+        valued = harness.call("value_from_stored_data", {
+            "ticker": ticker,
+            "families": families,
+            "models": models,
+            "save": save_choice,
+        })
         valuation_version = run_store.write_artifact("valuation.json", valued["data"])
         mark_node(run_store, "valuation", "complete", valuation_version)
         package["valuation_result"] = valued["data"]

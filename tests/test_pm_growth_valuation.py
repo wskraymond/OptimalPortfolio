@@ -159,6 +159,30 @@ class GrowthValuationTests(unittest.TestCase):
         self.assertTrue(result["ten_year_return"]["ok"])
         self.assertIn("growth", (result.get("estimate_explanation") or "").lower())
 
+    def test_user_hybrid_families_are_not_taken_from_the_ticker_name(self):
+        inputs = self._tech_inputs()
+        inputs["ticker"] = "TSLA"
+        inputs["sic"] = 3711
+        inputs["industry_families"] = ["automobile", "technology"]
+        inputs["unit_volume_fy"] = [{"end": "2024-12-31", "value": 1000}, {"end": "2025-12-31", "value": 1100}]
+        inputs["fcf_per_unit"] = 1000.0
+        inputs["production_growth"] = 0.10
+        result = value_stock(inputs)
+        self.assertEqual(result["industry"]["families"], ["automobile", "technology"])
+        self.assertTrue(result["industry"]["hybrid"])
+        self.assertIn("Valuation tab", result["industry"]["reason"])
+        self.assertIn("Valuation tab", result["industry"]["reason"])
+
+    def test_selected_model_without_inputs_stays_missing(self):
+        inputs = self._tech_inputs()
+        inputs["selected_models"] = ["unit_dcf"]
+        result = value_stock(inputs)
+        unit = result["models"]["unit_dcf"]
+        self.assertFalse(unit.get("ok"))
+        self.assertIn("missing", (unit.get("reason") or "").lower())
+        self.assertIsNone(result.get("displayed_estimate"))
+        self.assertEqual(result["combination_rules"]["selected_models"], ["unit_dcf"])
+
     def test_finance_company_uses_residual_income_as_the_sector_model(self):
         inputs = self._tech_inputs()
         inputs["ticker"] = "JPM"

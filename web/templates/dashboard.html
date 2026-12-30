@@ -135,7 +135,26 @@
       <div class="param-bar">
         <label>Ticker <input id="val-ticker" value="AAPL" size="10"></label>
         <button id="val-run">Show valuation</button>
+        <button id="val-save">Save choice</button>
       </div>
+      <div class="param-bar" id="val-families">
+        <span>Industry</span>
+        <label><input type="checkbox" name="val-family" value="automobile"> automobile</label>
+        <label><input type="checkbox" name="val-family" value="technology"> technology</label>
+        <label><input type="checkbox" name="val-family" value="retail_consumer"> retail/consumer</label>
+        <label><input type="checkbox" name="val-family" value="finance"> finance</label>
+        <label><input type="checkbox" name="val-family" value="general"> general</label>
+        <button type="button" id="val-sic-default">Use SIC industry</button>
+      </div>
+      <div class="param-bar" id="val-models">
+        <span>Models</span>
+        <label><input type="checkbox" name="val-model" value="unit_dcf"> unit DCF</label>
+        <label><input type="checkbox" name="val-model" value="fcff_dcf"> FCFF DCF</label>
+        <label><input type="checkbox" name="val-model" value="residual_income"> residual income</label>
+        <label><input type="checkbox" name="val-model" value="steady_business"> steady business</label>
+        <button type="button" id="val-model-default">Use sector default models</button>
+      </div>
+      <p class="muted">Leave industry unchecked to keep the stored SIC industry. Check more than one industry to set a hybrid. Leave models unchecked to use the sector default. A selected model with missing inputs is reported and is not filled in.</p>
       <p id="val-status" class="msg"></p>
       <div id="val-result"></div>
     </section>

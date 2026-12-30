@@ -21,6 +21,7 @@ class FakeStore:
         self.provenance = {}
         self.fundamentals = {}
         self.units = {}
+        self.choices = {}
         self.macros = {"DGS10": {"date": "2026-12-26", "value": 4.2, "source": "fred", "as_of": AS_OF}}
         self.valuations = []
         self.events = []
@@ -82,6 +83,13 @@ class FakeStore:
 
     def load_unit_observations(self, ticker):
         return list(self.units.get(ticker) or [])
+
+    def save_valuation_choice(self, ticker, families, models):
+        self.choices[ticker] = {"ticker": ticker, "families": list(families or []), "models": list(models or [])}
+        return self.choices[ticker]
+
+    def load_valuation_choice(self, ticker):
+        return self.choices.get(ticker)
 
     def latest_macro(self, series_id="DGS10"):
         return self.macros.get(series_id)
@@ -415,6 +423,28 @@ class StoredValuationTests(unittest.TestCase):
         self.assertEqual(valuation["industry"]["sic"], 3711)
         self.assertTrue((valuation.get("models") or {}).get("unit_dcf", {}).get("ok") or valuation["realizable_growth"].get("production_growth") is not None)
         self.assertFalse(result["refetched"])
+
+    def test_saved_valuation_choice_is_reused_without_refetch(self):
+        store = FakeStore()
+        store.prices[("TSLA", "2026-12-29")] = {"ticker": "TSLA", "date": "2026-12-29", "close": 200.0}
+        store.provenance[("TSLA", "2026-12-29")] = {"source": "yahoo_chart", "as_of": AS_OF}
+        payload = _fundamental("TSLA")
+        payload["sic"] = 3711
+        payload["fields"]["net_income_fy"] = {"value": [{"value": 20.0, "end": "2025-09-27"}]}
+        payload["fields"]["equity_fy"] = {"value": [{"value": 70.0, "end": "2025-09-27"}]}
+        store.fundamentals["TSLA"] = payload
+        store.units["TSLA"] = [
+            {"ticker": "TSLA", "period_end": "2024-FY", "production": 1000.0, "deliveries": 900.0, "source": "stored", "as_of": AS_OF},
+            {"ticker": "TSLA", "period_end": "2025-FY", "production": 1100.0, "deliveries": 1000.0, "source": "stored", "as_of": AS_OF},
+        ]
+        first = value_from_store("TSLA", store, families=["automobile", "technology"], models=["unit_dcf", "fcff_dcf"], save=True)
+        self.assertEqual(first["valuation"]["industry"]["families"], ["automobile", "technology"])
+        self.assertEqual(first["choice"]["families"], ["automobile", "technology"])
+        second = value_from_store("TSLA", store)
+        self.assertEqual(second["valuation"]["industry"]["families"], ["automobile", "technology"])
+        self.assertEqual(second["choice"]["models"], ["unit_dcf", "fcff_dcf"])
+        self.assertFalse(second["refetched"])
+        self.assertFalse(second["valuation"]["reliable_for_trade"])
 
     def test_value_from_store_reads_cassandra_rows_only(self):
         store = FakeStore()

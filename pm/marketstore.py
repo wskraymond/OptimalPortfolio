@@ -140,6 +140,14 @@ class MarketStore:
             )
             """,
             """
+            CREATE TABLE IF NOT EXISTS valuation_choice (
+                ticker text PRIMARY KEY,
+                families text,
+                models text,
+                updated_at timestamp
+            )
+            """,
+            """
             CREATE TABLE IF NOT EXISTS data_provenance (
                 dataset text,
                 ticker text,
@@ -393,6 +401,28 @@ class MarketStore:
             return None
         payload = json.loads(row.payload)
         return payload.get("payload") or payload
+
+    def save_valuation_choice(self, ticker, families, models):
+        now = utcnow()
+        self.session.execute(
+            "INSERT INTO valuation_choice (ticker, families, models, updated_at) VALUES (%s,%s,%s,%s)",
+            (ticker, json.dumps(list(families or [])), json.dumps(list(models or [])), now),
+        )
+        return {"ticker": ticker, "families": list(families or []), "models": list(models or []), "updated_at": now.isoformat()}
+
+    def load_valuation_choice(self, ticker):
+        row = self.session.execute(
+            "SELECT families, models, updated_at FROM valuation_choice WHERE ticker=%s",
+            (ticker,),
+        ).one()
+        if not row:
+            return None
+        return {
+            "ticker": ticker,
+            "families": json.loads(row.families or "[]"),
+            "models": json.loads(row.models or "[]"),
+            "updated_at": str(row.updated_at) if row.updated_at else None,
+        }
 
     def latest_fundamental(self, ticker):
         row = self.session.execute(

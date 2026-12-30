@@ -84,7 +84,13 @@ class TickerHarness:
 
     def _tool_value_from_stored_data(self, args):
         ticker = normalize_ticker(args.get("ticker") or self.ticker)
-        result = value_from_store(ticker, self.store)
+        result = value_from_store(
+            ticker,
+            self.store,
+            families=args.get("families"),
+            models=args.get("models"),
+            save=bool(args.get("save")),
+        )
         return {"ok": True, "data": result}
 
     def _tool_write_artifact(self, args):

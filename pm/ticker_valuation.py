@@ -3,7 +3,7 @@
 This path does not refetch Yahoo or SEC and does not use sample data.
 Missing inputs stay missing. Fair values are not raised toward market prices.
 """
-from pm.growth_valuation import value_stock
+from pm.growth_valuation import normalize_families, normalize_models, value_stock
 from pm.live_inputs import ETF_TICKERS, compute_valuation, growth_inputs_from_store
 from pm.retrieve import normalize_ticker
 from pm.units import fcf_per_delivery, production_growth_average
@@ -38,8 +38,9 @@ def _stored_unit_series(units):
     return production_fy, delivery_fy
 
 
-def value_from_store(ticker, store):
+def value_from_store(ticker, store, families=None, models=None, save=False):
     ticker = normalize_ticker(ticker)
+    saved = None
     last = store.latest_close(ticker)
     fundamental = store.latest_fundamental(ticker)
     missing = []
@@ -92,6 +93,18 @@ def value_from_store(ticker, store):
         # Peer multiples are displayed from the stored download. They are not
         # folded into the trade combination on this tab.
         inputs["peer_ev_ebitda"] = None
+        saved = store.load_valuation_choice(ticker) if hasattr(store, "load_valuation_choice") else None
+        if families is None and models is None and saved:
+            families = saved.get("families") or None
+            models = saved.get("models") or None
+        families = normalize_families(families)
+        models = normalize_models(models)
+        if families:
+            inputs["industry_families"] = families
+        if models:
+            inputs["selected_models"] = models
+        if save and hasattr(store, "save_valuation_choice"):
+            saved = store.save_valuation_choice(ticker, families, models)
         units = store.load_unit_observations(ticker) if hasattr(store, "load_unit_observations") else []
         if units:
             production_fy, delivery_fy = _stored_unit_series(units)
@@ -110,7 +123,12 @@ def value_from_store(ticker, store):
         if ((fundamental or {}).get("fields") or {}).get("debt") is None and "debt" not in missing:
             missing.append("debt")
         valuation["missing_fields"] = missing
-        if valuation.get("industry", {}).get("primary") != "automobile" and valuation.get("reason"):
+        if (valuation.get("combination_rules") or {}).get("customized"):
+            valuation["trade_note"] = (
+                "This estimate uses the industry or model choice from the Valuation tab. "
+                "It is displayed for review and is not reliable enough to trade."
+            )
+        elif valuation.get("industry", {}).get("primary") != "automobile" and valuation.get("reason"):
             valuation["trade_note"] = (
                 "The displayed estimate is the sector model result. It is not a trade input unless reliable_for_trade is true. "
                 "Production-unit reconciliation is the automobile workbook path, not a requirement for this sector display."
@@ -139,5 +157,6 @@ def value_from_store(ticker, store):
             "as_of": macro.get("as_of"),
         },
         "valuation": valuation,
+        "choice": saved or {"ticker": ticker, "families": families or [], "models": models or []},
         "missing_fields": valuation.get("missing_fields") or [],
     }

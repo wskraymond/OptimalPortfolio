@@ -25,7 +25,7 @@ class PermissionDenied(ToolError):
     def __init__(self, tool, message=None):
         super().__init__(
             code="permission_denied",
-            message=message or f"Tool '{tool}' is forbidden by the harness.",
+            message=message or f"Tool '{tool}' is forbidden.",
             retryable=False,
             recovery="Use only the tools listed in the run contract. Trading, broker login, and holdings writes are not available.",
             details={"tool": tool},

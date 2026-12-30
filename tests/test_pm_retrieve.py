@@ -1,14 +1,10 @@
-"""Generic ticker retriever: harness, loop, graph, stored statements, stored valuation."""
+"""Generic ticker retriever: stored statements and stored valuation."""
 import inspect
-import os
-import tempfile
 import unittest
 from datetime import date, datetime, timezone
 
-from pm.errors import PermissionDenied, ToolError
+from pm.retrieve import run_ticker_action
 from pm.statements import analyze_statements
-from pm.ticker_harness import TickerHarness
-from pm.ticker_loop import run_ticker_job
 from pm.ticker_valuation import value_from_store
 
 
@@ -196,33 +192,10 @@ class StatementAnalysisTests(unittest.TestCase):
         self.assertIn("free_cash_flow", result["missing_fields"])
 
 
-class TickerHarnessTests(unittest.TestCase):
+class RetrieveTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.harness = TickerHarness(runs_dir=self.tmp.name, store=FakeStore())
-
-    def tearDown(self):
-        self.tmp.cleanup()
-
-    def test_forbidden_tools_are_rejected(self):
-        for name in ("place_trade", "ib_login", "invent_valuation", "paste_market_values", "browse_and_copy"):
-            with self.assertRaises(PermissionDenied):
-                self.harness.call(name, {"ticker": "AAPL"})
-
-    def test_unknown_tool_is_rejected(self):
-        with self.assertRaises(ToolError) as ctx:
-            self.harness.call("copy_from_browser", {"ticker": "AAPL"})
-        self.assertEqual(ctx.exception.code, "unknown_tool")
-
-
-class RetrieveLoopTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
         self.store = FakeStore()
         self.fetches = {"prices": 0, "fundamentals": 0, "units": 0, "peers": 0}
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def _fetchers(self):
         def fetch_prices(ticker, start, end):
@@ -291,14 +264,12 @@ class RetrieveLoopTests(unittest.TestCase):
         }
 
     def test_retrieve_writes_source_and_as_of_from_fixed_fetchers(self):
-        result = run_ticker_job(
+        result = run_ticker_action(
             "aapl",
             mode="retrieve",
             store=self.store,
-            runs_dir=self.tmp.name,
             fetchers=self._fetchers(),
         )
-        self.assertEqual(result["terminal_state"], "accepted")
         self.assertEqual(result["ticker"], "AAPL")
         stored = self.store.latest_fundamental("AAPL")
         self.assertEqual(stored["source"], "sec_companyfacts")
@@ -314,20 +285,18 @@ class RetrieveLoopTests(unittest.TestCase):
         self.assertTrue((stored.get("peer_ev_ebitda") or {}).get("ok"))
         self.assertEqual(stored["peer_ev_ebitda"]["source"], "yfinance.enterpriseToEbitda")
         self.assertEqual(stored["peer_ev_ebitda"]["as_of"], AS_OF)
-        package = result["package"]
-        self.assertEqual(package["prices"]["source"], "yahoo_chart")
-        self.assertEqual(package["fundamentals"]["source"], "sec_companyfacts")
-        self.assertFalse(package.get("agent_collected"))
+        self.assertEqual(result["prices"]["source"], "yahoo_chart")
+        self.assertEqual(result["fundamentals"]["source"], "sec_companyfacts")
+        self.assertFalse(result.get("agent_collected"))
 
     def test_tsla_retrieve_uses_the_same_program_and_unit_path(self):
-        result = run_ticker_job(
+        result = run_ticker_action(
             "TSLA",
             mode="retrieve",
             store=self.store,
-            runs_dir=self.tmp.name,
             fetchers=self._fetchers(),
         )
-        self.assertEqual(result["terminal_state"], "accepted")
+        self.assertEqual(result["ticker"], "TSLA")
         self.assertEqual(self.fetches["units"], 1)
         units = self.store.load_unit_observations("TSLA")
         self.assertTrue(units)
@@ -335,70 +304,65 @@ class RetrieveLoopTests(unittest.TestCase):
         self.assertEqual(units[0]["as_of"], AS_OF)
 
     def test_statements_mode_returns_analysis_from_stored_rows(self):
-        result = run_ticker_job(
+        result = run_ticker_action(
             "AAPL",
             mode="statements",
             store=self.store,
-            runs_dir=self.tmp.name,
             fetchers=self._fetchers(),
         )
-        self.assertEqual(result["terminal_state"], "accepted")
-        analysis = result["package"]["analysis"]
+        analysis = result["analysis"]
         self.assertEqual(analysis["source"], "sec_companyfacts")
         self.assertEqual(analysis["as_of"], AS_OF)
         self.assertIsNone(analysis["debt"])
         self.assertEqual(analysis["free_cash_flow"], 100.0)
-        self.assertEqual(result["package"]["statements"]["entity"], "Apple Inc.")
+        self.assertEqual(result["statements"]["entity"], "Apple Inc.")
 
     def test_valuation_mode_uses_stored_rows_and_does_not_refetch(self):
-        run_ticker_job(
+        run_ticker_action(
             "AAPL",
             mode="statements",
             store=self.store,
-            runs_dir=self.tmp.name,
             fetchers=self._fetchers(),
         )
         before = dict(self.fetches)
-        result = run_ticker_job(
+        result = run_ticker_action(
             "AAPL",
             mode="valuation",
             store=self.store,
-            runs_dir=self.tmp.name,
             fetchers=self._fetchers(),
         )
         self.assertEqual(self.fetches, before)
-        self.assertEqual(result["package"]["valuation"]["source"], "sec_companyfacts")
-        self.assertEqual(result["package"]["price"]["close"], 191.5)
-        self.assertEqual(result["package"]["price"]["source"], "yahoo_chart")
-        self.assertFalse(result["package"].get("refetched"))
-        self.assertNotEqual(result["package"]["valuation"].get("method"), "sample")
+        self.assertEqual(result["valuation"]["source"], "sec_companyfacts")
+        self.assertEqual(result["price"]["close"], 191.5)
+        self.assertEqual(result["price"]["source"], "yahoo_chart")
+        self.assertFalse(result.get("refetched"))
+        self.assertNotEqual(result["valuation"].get("method"), "sample")
         self.assertEqual(self.fetches.get("peers"), 1)
-        valuation = result["package"]["valuation"]
+        valuation = result["valuation"]
         self.assertIsNotNone(valuation.get("displayed_estimate"))
         self.assertFalse(valuation.get("reliable_for_trade"))
         self.assertTrue((valuation.get("models") or {}).get("ev_ebitda", {}).get("ok") or (valuation.get("peer_comparison") or {}).get("ok"))
 
     def test_valuation_without_stored_download_is_blocked(self):
-        result = run_ticker_job(
+        result = run_ticker_action(
             "AAPL",
             mode="valuation",
             store=self.store,
-            runs_dir=self.tmp.name,
             fetchers=self._fetchers(),
         )
-        self.assertEqual(result["terminal_state"], "blocked")
+        self.assertFalse(result.get("available"))
+        self.assertIn("stored", (result.get("reason") or "").lower())
         self.assertEqual(self.fetches["prices"], 0)
         self.assertEqual(self.fetches["fundamentals"], 0)
 
     def test_invalid_ticker_is_blocked_without_fetching(self):
-        result = run_ticker_job(
-            "AAPL;DROP",
-            mode="retrieve",
-            store=self.store,
-            runs_dir=self.tmp.name,
-            fetchers=self._fetchers(),
-        )
-        self.assertEqual(result["terminal_state"], "blocked")
+        with self.assertRaises(ValueError):
+            run_ticker_action(
+                "AAPL;DROP",
+                mode="retrieve",
+                store=self.store,
+                fetchers=self._fetchers(),
+            )
         self.assertEqual(self.fetches["prices"], 0)
 
 
@@ -472,7 +436,8 @@ class DailyJobUsesRetrieverTests(unittest.TestCase):
     def test_daily_job_calls_the_same_retriever(self):
         from pm import daily_job
         source = inspect.getsource(daily_job.run_daily_job)
-        self.assertIn("run_ticker_job", source)
+        self.assertIn("retrieve_and_store", source)
+        self.assertNotIn("run_ticker_job", source)
         self.assertNotIn("fetch_sec_fundamentals", source)
         self.assertNotIn("source.fetch_daily", source)
 

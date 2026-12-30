@@ -380,85 +380,6 @@
     }
   }
 
-  function renderDecision(run) {
-    const box = $("pm-result");
-    box.replaceChildren();
-    if (!run || !run.package) {
-      box.appendChild(el("p", "No decision run yet.", "muted"));
-      return;
-    }
-    const pkg = run.package;
-    const summary = el("div", null, "decision-summary");
-    summary.appendChild(el("p", "Run " + run.run_id + " · scenario " + (run.scenario || pkg.scenario) + " · terminal state " + pkg.terminal_state));
-    summary.appendChild(el("p", "Artifact version " + (pkg.artifact_version || run.verified_version || "") + " · data source " + (pkg.data_source || "")));
-    const port = pkg.portfolio || {};
-    summary.appendChild(el("p", "Current risk large: " + String(port.current_risk_large) +
-      " · rebalance " + (port.rebalance_cadence || "n/a") +
-      " · size " + (port.rebalance_size_pct == null ? "n/a" : port.rebalance_size_pct + "%") +
-      " · buy " + ((port.quarterly_buy_recommendations || []).join(", ") || "none") +
-      " · sell/reduce " + ((((pkg.decision_cards || []).filter((c) => c.action === "reduce" || c.action === "remove").map((c) => c.ticker)).join(", ")) || "none")));
-    box.appendChild(summary);
-
-    const cards = pkg.decision_cards || [];
-    const table = el("table");
-    fillTable(table, ["Ticker", "Action", "Current %", "Suggested %", "Price", "Fair value", "Method", "10y return", "Growth", "Confidence", "Monthly risk %", "Thesis changed", "Rationale"],
-      cards.map((c) => ({
-        cells: [
-          c.ticker, c.action, c.current_weight_pct, c.suggested_weight_pct, c.price,
-          c.valuation && c.valuation.fair_value != null ? c.valuation.fair_value : ((c.valuation && c.valuation.diagnostic_fair_value != null) ? ("unavailable; diagnostic " + c.valuation.diagnostic_fair_value) : ((c.valuation && c.valuation.reason) || "unavailable")),
-          c.valuation && c.valuation.method || "",
-          c.valuation && c.valuation.ten_year_return && c.valuation.ten_year_return.annualized_return != null ? (c.valuation.ten_year_return.annualized_return * 100).toFixed(2) + "%" : "",
-          c.valuation && c.valuation.realizable_growth && c.valuation.realizable_growth.start_growth != null ? (c.valuation.realizable_growth.start_growth * 100).toFixed(2) + "%" : "",
-          c.valuation && c.valuation.confidence ? c.valuation.confidence.label : "",
-          c.monthly_risk_pct, String(c.thesis_changed), c.rationale || "",
-        ],
-      })), { textCols: [0, 1, 6, 9, 10, 12] });
-    box.appendChild(el("h3", "Decision cards"));
-    const wrap = el("div", null, "scroll");
-    wrap.appendChild(table);
-    box.appendChild(wrap);
-
-    box.appendChild(el("h3", "Checks"));
-    const checks = el("ul");
-    (pkg.checks || []).forEach((chk) => {
-      checks.appendChild(el("li", (chk.passed ? "PASS " : "FAIL ") + chk.name + " · version " + chk.artifact_version + " · " + (chk.detail || "")));
-    });
-    box.appendChild(checks);
-
-    box.appendChild(el("h3", "Caveats"));
-    const caveats = el("ul");
-    (pkg.caveats || []).forEach((c) => caveats.appendChild(el("li", c)));
-    box.appendChild(caveats);
-
-    if ((pkg.unresolved_defects || []).length) {
-      box.appendChild(el("h3", "Unresolved defects"));
-      const defs = el("ul");
-      pkg.unresolved_defects.forEach((d) => defs.appendChild(el("li", (d.code || "") + ": " + (d.message || JSON.stringify(d)))));
-      box.appendChild(defs);
-    }
-
-    if (run.trace && run.trace.length) {
-      box.appendChild(el("h3", "Trace"));
-      const pre = el("pre", run.trace.map((t) => t.event + " " + JSON.stringify(t.data || {})).join("\n"));
-      box.appendChild(pre);
-    }
-  }
-
-  async function runDecision() {
-    setMsg("pm-status", "Running decision job…");
-    $("pm-run").disabled = true;
-    try {
-      const result = await api("pm/run", { method: "POST", body: JSON.stringify({ scenario: $("pm-scenario").value }) });
-      const latest = await api("pm/latest");
-      renderDecision(latest.run_id ? latest : { run_id: result.run_id, scenario: result.scenario, package: result.package, verified_version: result.verified_version, trace: [] });
-      setMsg("pm-status", "Decision finished: " + result.terminal_state);
-    } catch (e) {
-      setMsg("pm-status", "Decision run failed: " + e.message, true);
-    } finally {
-      $("pm-run").disabled = false;
-    }
-  }
-
   function renderPaper(history) {
     const box = $("pm-paper");
     box.replaceChildren();
@@ -567,12 +488,10 @@
 
   function renderRetrieveResult(box, result) {
     box.replaceChildren();
-    const pkg = (result && result.package) || {};
-    const stored = pkg.stored || {};
+    const stored = (result && result.stored) || {};
     const price = stored.price || {};
     const fundamental = stored.fundamental || {};
-    box.appendChild(el("p", "Ticker " + (result.ticker || pkg.ticker || "") +
-      " · terminal " + (result.terminal_state || pkg.terminal_state || "") +
+    box.appendChild(el("p", "Ticker " + ((result && result.ticker) || "") +
       " · program retrieve, not an agent copy"));
     box.appendChild(el("p", "Stored close " + (price.close != null ? price.close : "missing") +
       " on " + (price.date || "") +
@@ -613,7 +532,7 @@
     try {
       const result = await api("pm/retrieve", { method: "POST", body: JSON.stringify({ ticker, mode: "retrieve" }) });
       renderRetrieveResult($("pm-retrieve-result"), result);
-      setMsg("pm-retrieve-status", "Retrieve finished: " + result.terminal_state);
+      setMsg("pm-retrieve-status", "Retrieve finished. Stored source and as-of time are shown below.");
     } catch (e) {
       setMsg("pm-retrieve-status", "Retrieve failed: " + e.message, true);
     } finally {
@@ -624,11 +543,10 @@
   function renderStatements(result) {
     const box = $("stmt-result");
     box.replaceChildren();
-    const pkg = result.package || result;
-    const statements = pkg.statements || result.statements || {};
-    const analysis = pkg.analysis || result.analysis || {};
-    const stored = pkg.stored || result.stored || {};
-    box.appendChild(el("p", "Ticker " + (pkg.ticker || result.ticker || "") +
+    const statements = (result && result.statements) || {};
+    const analysis = (result && result.analysis) || {};
+    const stored = (result && result.stored) || {};
+    box.appendChild(el("p", "Ticker " + ((result && result.ticker) || "") +
       " · source " + (statements.source || analysis.source || "missing") +
       " · URL " + (statements.source_url || analysis.source_url || "missing") +
       " · as of " + (statements.as_of || analysis.as_of || "missing")));
@@ -698,7 +616,7 @@
     try {
       const result = await api("pm/retrieve", { method: "POST", body: JSON.stringify({ ticker, mode: "statements" }) });
       renderStatements(result);
-      setMsg("stmt-status", "Download finished: " + result.terminal_state + ". Stored source and as-of time are shown below.");
+      setMsg("stmt-status", "Download finished. Stored source and as-of time are shown below.");
     } catch (e) {
       setMsg("stmt-status", "Download failed: " + e.message, true);
     } finally {
@@ -709,12 +627,11 @@
   function renderValuation(result) {
     const box = $("val-result");
     box.replaceChildren();
-    const pkg = result.package || result;
-    const valued = pkg.valuation_result || result;
-    const valuation = valued.valuation || pkg.valuation || {};
-    const price = valued.price || pkg.price || {};
-    box.appendChild(el("p", "Ticker " + (valued.ticker || pkg.ticker || "") +
-      " · refetched " + String(valued.refetched === true || pkg.refetched === true) +
+    const valued = result || {};
+    const valuation = valued.valuation || {};
+    const price = valued.price || {};
+    box.appendChild(el("p", "Ticker " + (valued.ticker || "") +
+      " · refetched " + String(valued.refetched === true) +
       " · stored price source " + (price.source || "missing") +
       " · price as of " + (price.as_of || "missing")));
     box.appendChild(el("p", "Fundamental source " + (valued.fundamental_source || "missing") +
@@ -729,7 +646,7 @@
       (industry.sic ? " · SIC " + industry.sic : "") +
       (industry.sic_description ? " · " + industry.sic_description : "")));
     if (industry.reason) box.appendChild(el("p", industry.reason, "muted"));
-    const choice = valued.choice || pkg.choice || {};
+    const choice = valued.choice || {};
     const chosenFamilies = (industry.families || []).length && (industry.reason || "").includes("Valuation tab")
       ? industry.families
       : (choice.families || []);
@@ -852,7 +769,7 @@
         ticker, mode: "valuation", families, models, save: !!save,
       }) });
       renderValuation(result);
-      setMsg("val-status", "Valuation finished: " + result.terminal_state + ". Stored data was used; nothing was refetched." + (save ? " Choice saved for " + ticker + "." : ""));
+      setMsg("val-status", "Valuation finished. Stored data was used; nothing was refetched." + (save ? " Choice saved for " + ticker + "." : ""));
     } catch (e) {
       setMsg("val-status", "Valuation failed: " + e.message, true);
     } finally {
@@ -876,11 +793,9 @@
 
   function setupDecisions() {
     $("pm-refresh-status").addEventListener("click", refreshDataStatus);
-    $("pm-run").addEventListener("click", runDecision);
     $("pm-paper-run").addEventListener("click", runPaperLoop);
     $("pm-retrieve-btn").addEventListener("click", runRetrieve);
     refreshDataStatus();
-    api("pm/latest").then((latest) => { if (latest && latest.package) renderDecision(latest); }).catch(() => {});
     api("pm/paper/latest").then((history) => renderPaper(history)).catch(() => {});
     refreshDebtStatus();
     refreshUnitPath();

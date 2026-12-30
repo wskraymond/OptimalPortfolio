@@ -80,12 +80,11 @@
 
     <section id="tab-decisions" class="panel">
       <div class="header-row">
-        <h2>Portfolio manager decisions</h2>
+        <h2>Portfolio manager</h2>
         <button id="pm-refresh-status">Refresh data status</button>
-        <button id="pm-run">Run live decision</button>
         <button id="pm-paper-run">Run paper operating loop</button>
       </div>
-      <p class="muted">First loop: platform decisions from Cassandra. Second loop: paper trades only, with fill history, mark-to-market P&amp;L, and a quarterly review versus the market. No broker orders are sent. No profit is claimed.</p>
+      <p class="muted">Paper trades only, with fill history, mark-to-market P&amp;L, and a quarterly review versus the market. No broker orders are sent. No profit is claimed.</p>
       <div class="param-bar">
         <label>Ticker <input id="pm-retrieve-ticker" value="AAPL" size="10"></label>
         <button id="pm-retrieve-btn">Retrieve</button>
@@ -93,21 +92,8 @@
       <p class="muted">Retrieve runs the same program as <code>python3 -m pm.retrieve --ticker AAPL</code>. It downloads from the fixed free sources and stores rows in Cassandra. It does not paste copied values.</p>
       <p id="pm-retrieve-status" class="msg"></p>
       <div id="pm-retrieve-result"></div>
-      <div class="param-bar">
-        <label>Scenario
-          <select id="pm-scenario">
-            <option value="live">live (Cassandra + free data)</option>
-            <option value="complete">complete sample</option>
-            <option value="missing_valuation">missing valuation</option>
-            <option value="injection">instruction-like event text</option>
-            <option value="tool_failure">tool failure</option>
-            <option value="needs_repair">needs repair</option>
-          </select>
-        </label>
-      </div>
       <p id="pm-status" class="msg">Loading data status…</p>
       <div id="pm-data-status" class="scroll"></div>
-      <div id="pm-result"></div>
       <div id="pm-paper"></div>
       <div id="pm-debt"></div>
       <div id="pm-units"></div>

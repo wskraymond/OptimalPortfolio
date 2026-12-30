@@ -30,7 +30,7 @@ The daily job calls the same generic retriever as `python3 -m pm.retrieve --tick
 
 The scheduled command does not pass `--seed-paper-if-empty`, so it will not insert paper holdings over an existing book. Interactive Brokers is not used. A later IB feed may supply historical prices only.
 
-The Decisions tab runs the portfolio-manager harness against that Cassandra data. The same tab has a ticker retrieve button. The Financial statements tab downloads one ticker, stores the statements, and shows the analysis. The Valuation tab values that ticker from the stored downloaded rows and does not refetch.
+The Decisions tab shows Cassandra data status, the ticker retrieve button, and the paper operating loop. The Financial statements tab downloads one ticker, stores the statements, and shows the analysis. The Valuation tab values that ticker from the stored downloaded rows and does not refetch.
 
 Login name defaults to `raymond`. The generated password is in
 `$OP_WEB_SECRETS_DIR/login_password` (mode 600). `python web/make_credentials.py --rotate` changes it.

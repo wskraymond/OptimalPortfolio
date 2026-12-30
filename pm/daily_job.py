@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pm.freedata import fetch_fred_series
 from pm.marketstore import MarketStore
 from pm.prices import IbHistoricalPriceSource, get_price_source
-from pm.ticker_loop import run_ticker_job
+from pm.retrieve import retrieve_and_store
 
 DEFAULT_TICKERS = ["AAPL", "MSFT", "SPY", "QQQ", "GLD", "BRK-B", "VOO", "CL"]
 ETF_TICKERS = {"SPY", "QQQ", "GLD", "VOO"}
@@ -94,15 +94,12 @@ def run_daily_job(tickers=None, years=6, seed_paper_if_empty=False, price_source
         report["retriever"] = "pm.retrieve"
         for ticker in retrieve_tickers:
             try:
-                result = run_ticker_job(
+                retrieved = retrieve_and_store(
                     ticker,
-                    mode="retrieve",
-                    store=store,
+                    store,
                     years=years,
                     include_intraday=True,
                 )
-                package = result.get("package") or {}
-                retrieved = package.get("retrieve") or {}
                 report["prices"][ticker] = retrieved.get("prices")
                 report["fundamentals"][ticker] = retrieved.get("fundamentals")
                 report["events"][ticker] = retrieved.get("events")
@@ -110,12 +107,6 @@ def run_daily_job(tickers=None, years=6, seed_paper_if_empty=False, price_source
                 report.setdefault("intraday", {})[ticker] = retrieved.get("intraday")
                 if ticker == "TSLA":
                     report["tesla_units"] = retrieved.get("units")
-                if result.get("terminal_state") != "accepted":
-                    report["errors"].append({
-                        "step": "retrieve",
-                        "ticker": ticker,
-                        "error": package.get("reason") or result.get("terminal_state"),
-                    })
                 for item in retrieved.get("missing") or []:
                     report["missing"].append(f"{item}:{ticker}" if ":" not in str(item) else item)
                 for err in retrieved.get("errors") or []:

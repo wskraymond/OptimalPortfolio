@@ -91,26 +91,6 @@ def fundamentals():
         return jsonify({"error": str(e)}), 503
 
 
-@app.post("/api/pm/run")
-def pm_run():
-    try:
-        from pm.loop import run_decision_job
-        body = request.get_json(silent=True) or {}
-        scenario = body.get("scenario") or "live"
-        runs_dir = os.environ.get("OP_PM_RUNS_DIR") or os.path.join(ROOT, "pm", "runs")
-        result = run_decision_job(scenario=scenario, runs_dir=runs_dir)
-        return jsonify({
-            "run_id": result["run_id"],
-            "scenario": result["scenario"],
-            "terminal_state": result["terminal_state"],
-            "attempts": result["attempts"],
-            "verified_version": result["verified_version"],
-            "package": result["package"],
-        })
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
 @app.post("/api/pm/paper/run")
 def pm_paper_run():
     try:
@@ -163,23 +143,23 @@ def intraday_risk():
 @app.post("/api/pm/retrieve")
 def pm_retrieve():
     try:
-        from pm.ticker_loop import run_ticker_job
+        from pm.retrieve import run_ticker_action
         body = request.get_json(silent=True) or {}
         ticker = body.get("ticker")
         mode = body.get("mode") or "retrieve"
         if mode not in ("retrieve", "statements", "valuation"):
             return jsonify({"error": "mode must be retrieve, statements, or valuation"}), 400
-        runs_dir = os.environ.get("OP_PM_RUNS_DIR") or os.path.join(ROOT, "pm", "runs")
-        result = run_ticker_job(
+        result = run_ticker_action(
             ticker,
             mode=mode,
-            runs_dir=runs_dir,
             include_intraday=False,
             families=body.get("families"),
             models=body.get("models"),
             save_choice=bool(body.get("save")),
         )
         return jsonify(result)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -232,21 +212,6 @@ def pm_valuation():
         return jsonify(result)
     except Exception as e:
         return jsonify({"error": str(e)}), 400
-
-
-@app.get("/api/pm/latest")
-def pm_latest():
-    try:
-        from pm.loop import load_run
-        from pm.store import list_runs
-        runs_dir = os.environ.get("OP_PM_RUNS_DIR") or os.path.join(ROOT, "pm", "runs")
-        runs = list_runs(runs_dir)
-        if not runs:
-            return jsonify({"run": None})
-        loaded = load_run(runs_dir, runs[0]["run_id"])
-        return jsonify(loaded)
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
 
 
 @app.get("/api/positions")

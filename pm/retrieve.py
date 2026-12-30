@@ -403,16 +403,83 @@ def stored_snapshot(store, ticker):
     }
 
 
+def run_ticker_action(
+    ticker,
+    mode="retrieve",
+    store=None,
+    fetchers=None,
+    years=6,
+    include_intraday=False,
+    families=None,
+    models=None,
+    save_choice=False,
+):
+    """Run retrieve, statements, or stored valuation without an agent wrapper."""
+    from pm.statements import analyze_statements
+    from pm.ticker_valuation import value_from_store
+
+    if mode not in ("retrieve", "statements", "valuation"):
+        raise ValueError("mode must be retrieve, statements, or valuation")
+    normalized = normalize_ticker(ticker)
+    own_store = store is None
+    if store is None:
+        store = MarketStore()
+    try:
+        if mode == "valuation":
+            result = value_from_store(
+                normalized,
+                store,
+                families=families,
+                models=models,
+                save=save_choice,
+            )
+            result["mode"] = mode
+            result["agent_collected"] = False
+            return result
+
+        retrieved = retrieve_and_store(
+            normalized,
+            store,
+            years=years,
+            fetchers=fetchers,
+            include_intraday=include_intraday,
+        )
+        stored = stored_snapshot(store, normalized)
+        payload = {
+            "ticker": normalized,
+            "mode": mode,
+            "agent_collected": False,
+            "refetched": True,
+            "retrieve": retrieved,
+            "stored": stored,
+            "prices": retrieved.get("prices"),
+            "fundamentals": retrieved.get("fundamentals"),
+            "units": retrieved.get("units"),
+            "missing": retrieved.get("missing") or [],
+        }
+        if mode == "statements":
+            fundamental = store.latest_fundamental(normalized)
+            payload["statements"] = fundamental
+            payload["analysis"] = analyze_statements(fundamental)
+        return payload
+    finally:
+        if own_store and store is not None:
+            store.close()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Retrieve one ticker from the fixed free sources into Cassandra.")
     parser.add_argument("--ticker", required=True)
     parser.add_argument("--years", type=int, default=6)
     parser.add_argument("--mode", default="retrieve", choices=("retrieve", "statements", "valuation"))
     args = parser.parse_args(argv)
-    from pm.ticker_loop import run_ticker_job
-    result = run_ticker_job(args.ticker, mode=args.mode, years=args.years)
+    result = run_ticker_action(args.ticker, mode=args.mode, years=args.years)
     print(json.dumps(result, indent=2, default=str))
-    return 0 if result.get("terminal_state") == "accepted" else 1
+    if args.mode == "valuation" and not result.get("available", True) and result.get("reason"):
+        return 1
+    if args.mode != "valuation" and not (result.get("stored") or {}).get("price"):
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

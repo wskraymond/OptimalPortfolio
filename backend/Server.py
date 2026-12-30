@@ -301,8 +301,7 @@ def covariance():
 
 
     # HPR series aligned to tickers
-    hpr_series = pd.Series(alloc.hpr, index=my_analyzer.stats.recvTickers)
-    hpr_series = hpr_series.reindex(tickers).fillna(0)
+    hpr_series = pd.Series(alloc.hpr).reindex(tickers).fillna(0)
 
     weighted_hpr_series = hpr_series * weights
 
@@ -386,7 +385,7 @@ def _calculate_risk_metrics(weights_dict, alloc:Allocation, portfolio_value, ben
     """Helper function to calculate risk metrics for given weights"""
     # Reindex weights to match covariance matrix columns
     weights_series = pd.Series(weights_dict)
-    weights = weights_series.reindex(alloc.cov.columns).fillna(0).values
+    weights = weights_series.reindex(alloc.cov.columns).fillna(0)
 
     # Use Allocation's built-in function
     ret, vol, sr = alloc.gen_ret_vol_sr_func()(weights)
@@ -419,7 +418,7 @@ def _calculate_risk_metrics(weights_dict, alloc:Allocation, portfolio_value, ben
     M2, M2_alpha = alloc.calc_period_m2_alpha(weights, benchmark=benchmark)
 
     return {
-        "Total Covariance": float(weights.T @ alloc.cov.values @ weights),
+        "Total Covariance": float(weights.values.T @ alloc.cov.reindex(index=weights.index, columns=weights.index).values @ weights.values),
         "Portfolio Risk(%)": vol * 100,
         "Non-Systematic Var": non_sys_var,
         "Non-Systematic Risk(%)": non_sys_risk * 100,

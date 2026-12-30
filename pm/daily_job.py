@@ -141,7 +141,13 @@ def run_daily_job(tickers=None, years=6, seed_paper_if_empty=False, price_source
                                 "INSERT INTO fund (ticker, expense_ratio, created_at, updated_at) VALUES (%s,%s,%s,%s)",
                                 (ticker, float(expense), now, now),
                             )
-                            store.record_provenance("expense_ratio", ticker, "yfinance", now, {"expense_ratio": float(expense)})
+                            store.record_provenance(
+                                "expense_ratio",
+                                ticker,
+                                "yfinance",
+                                now,
+                                {"expense_ratio": float(expense), "unit": "percent"},
+                            )
                             report.setdefault("expense_ratios", {})[ticker] = {
                                 "status": "inserted",
                                 "expense_ratio": float(expense),

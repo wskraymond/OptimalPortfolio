@@ -192,6 +192,23 @@ class Store:
     def select_fund(self, ticker):
         return Fund.objects(ticker=ticker).first()
 
+    def expense_ratio_source(self, ticker):
+        """Latest recorded source for a stored expense ratio, if provenance exists."""
+        try:
+            from cassandra.cqlengine.connection import get_session
+            session = get_session()
+            row = session.execute(
+                "SELECT source FROM store.data_provenance WHERE dataset=%s AND ticker=%s ORDER BY as_of DESC LIMIT 1",
+                ("expense_ratio", ticker),
+            ).one()
+        except Exception:
+            return None
+        if row is None:
+            return None
+        if isinstance(row, dict):
+            return row.get("source")
+        return row.source
+
     def update_fund(self, ticker, **kwargs):
         fund = self.select_fund(ticker)
         if fund:

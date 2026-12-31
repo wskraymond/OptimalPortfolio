@@ -11,11 +11,16 @@ import subprocess
 import os
 from flask import request
 import math
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
 
 app = Flask(__name__)
 CORS(app)
 socketio = SocketIO(app, cors_allowed_origins="*")
-store_host = 'host.docker.internal'
+store_host = os.environ.get('OP_CASSANDRA_HOST', 'host.docker.internal')
 store = Store(hosts=[store_host], keyspace='store')
 
 # Global analyzer instance
@@ -56,6 +61,157 @@ def update_input():
         return jsonify({"status": "success", "updated": {"Ticker": ticker, "Input": new_input}})
     except Exception as e:
         return jsonify({"status": "error", "message": str(e)}), 500
+
+
+@app.get("/api/data_status")
+def data_status():
+    try:
+        from pm.marketstore import MarketStore
+        market = MarketStore(host=store_host)
+        status = market.status()
+        market.close()
+        status["backend"] = "connected"
+        status["cassandra"] = "connected"
+        return jsonify(status)
+    except Exception as e:
+        return jsonify({"backend": "connected", "cassandra": "error", "error": str(e)}), 503
+
+
+@app.get("/api/fundamentals")
+def fundamentals():
+    try:
+        from pm.marketstore import MarketStore
+        market = MarketStore(host=store_host)
+        tickers = request.args.get("tickers", "")
+        wanted = [t.strip() for t in tickers.split(",") if t.strip()] or [r["ticker"] for r in market.load_portfolio()]
+        rows = {t: market.latest_fundamental(t) for t in wanted}
+        market.close()
+        return jsonify(rows)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 503
+
+
+@app.post("/api/pm/paper/run")
+def pm_paper_run():
+    try:
+        from pm.operating_loop import run_operating_loop
+        body = request.get_json(silent=True) or {}
+        weeks = int(body.get("weeks") or 13)
+        result = run_operating_loop(weeks=weeks)
+        return jsonify({
+            "fill_count": len(result["fills"]),
+            "mark_count": len(result["marks"]),
+            "review": result["review"],
+            "fills": result["fills"],
+            "marks": result["marks"],
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.get("/api/pm/paper/latest")
+def pm_paper_latest():
+    try:
+        from pm.marketstore import MarketStore
+        from pm.paper import load_paper_history
+        market = MarketStore(host=store_host)
+        history = load_paper_history(market)
+        market.close()
+        return jsonify(history)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.get("/api/unit_path")
+def unit_path():
+    try:
+        from pm.unit_path import load_unit_path
+        return jsonify(load_unit_path(refresh=request.args.get("refresh") == "1"))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.get("/api/intraday_risk")
+def intraday_risk():
+    try:
+        from pm.intraday_view import load_intraday_risk
+        return jsonify(load_intraday_risk(refresh=request.args.get("refresh") == "1"))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.post("/api/pm/retrieve")
+def pm_retrieve():
+    try:
+        from pm.retrieve import run_ticker_action
+        body = request.get_json(silent=True) or {}
+        ticker = body.get("ticker")
+        mode = body.get("mode") or "retrieve"
+        if mode not in ("retrieve", "statements", "valuation"):
+            return jsonify({"error": "mode must be retrieve, statements, or valuation"}), 400
+        result = run_ticker_action(
+            ticker,
+            mode=mode,
+            include_intraday=False,
+            families=body.get("families"),
+            models=body.get("models"),
+            save_choice=bool(body.get("save")),
+        )
+        return jsonify(result)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@app.get("/api/pm/statements")
+def pm_statements():
+    try:
+        from pm.marketstore import MarketStore
+        from pm.retrieve import stored_snapshot
+        from pm.statements import analyze_statements
+        ticker = request.args.get("ticker", "")
+        market = MarketStore(host=store_host)
+        snapshot = stored_snapshot(market, ticker)
+        fundamental = market.latest_fundamental(snapshot["ticker"])
+        market.close()
+        return jsonify({
+            "ticker": snapshot["ticker"],
+            "stored": snapshot,
+            "statements": fundamental,
+            "analysis": analyze_statements(fundamental),
+            "refetched": False,
+        })
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.get("/api/pm/valuation_choice")
+def pm_valuation_choice():
+    try:
+        from pm.marketstore import MarketStore
+        from pm.retrieve import normalize_ticker
+        ticker = normalize_ticker(request.args.get("ticker", ""))
+        market = MarketStore(host=store_host)
+        choice = market.load_valuation_choice(ticker)
+        market.close()
+        return jsonify(choice or {"ticker": ticker, "families": [], "models": []})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
+
+
+@app.get("/api/pm/valuation")
+def pm_valuation():
+    try:
+        from pm.marketstore import MarketStore
+        from pm.ticker_valuation import value_from_store
+        ticker = request.args.get("ticker", "")
+        market = MarketStore(host=store_host)
+        result = value_from_store(ticker, market)
+        market.close()
+        return jsonify(result)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 400
 
 
 @app.get("/api/positions")
@@ -110,8 +266,7 @@ def covariance():
 
 
     # HPR series aligned to tickers
-    hpr_series = pd.Series(alloc.hpr, index=my_analyzer.stats.recvTickers)
-    hpr_series = hpr_series.reindex(tickers).fillna(0)
+    hpr_series = pd.Series(alloc.hpr).reindex(tickers).fillna(0)
 
     weighted_hpr_series = hpr_series * weights
 
@@ -148,8 +303,8 @@ def betas():
     for t in flat_betas:
         tickers[t] = {
             "beta": flat_betas[t],
-            "capm_er": capm_dict.get(t, 0),
-            "alpha": alphas_dict.get(t, 0)
+            "capm_er": capm_dict.get(t),
+            "alpha": alphas_dict.get(t)
         }
 
     # Add portfolio summary row
@@ -158,7 +313,7 @@ def betas():
         "alpha": portfolio_alpha
     }
 
-    return jsonify(tickers)
+    return jsonify(_json_safe(tickers))
 
 
 
@@ -168,13 +323,34 @@ def tangent():
     alloc = Allocation(my_analyzer.stats, my_analyzer.stats.returns, my_analyzer.stats.div_return)
     alloc.preload()
     alloc.optimize()
-    return jsonify(alloc.get_allocation())
+    return jsonify(_json_safe(alloc.get_allocation()))
+
+
+@app.get("/api/tangent_detail")
+def tangent_detail():
+    alloc = Allocation(my_analyzer.stats, my_analyzer.stats.returns, my_analyzer.stats.div_return)
+    alloc.preload()
+    alloc.optimize()
+    detail = getattr(alloc, "optimize_detail", {}) or {}
+    detail["weights"] = alloc.get_allocation()
+    return jsonify(_json_safe(detail))
+
+def _json_safe(value):
+    """Browsers reject bare NaN/Inf in JSON. Convert those values to null."""
+    if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
+        return None
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
 
 def _calculate_risk_metrics(weights_dict, alloc:Allocation, portfolio_value, benchmark="VOO"):
     """Helper function to calculate risk metrics for given weights"""
     # Reindex weights to match covariance matrix columns
     weights_series = pd.Series(weights_dict)
-    weights = weights_series.reindex(alloc.cov.columns).fillna(0).values
+    weights = weights_series.reindex(alloc.cov.columns).fillna(0)
 
     # Use Allocation's built-in function
     ret, vol, sr = alloc.gen_ret_vol_sr_func()(weights)
@@ -207,7 +383,7 @@ def _calculate_risk_metrics(weights_dict, alloc:Allocation, portfolio_value, ben
     M2, M2_alpha = alloc.calc_period_m2_alpha(weights, benchmark=benchmark)
 
     return {
-        "Total Covariance": float(weights.T @ alloc.cov.values @ weights),
+        "Total Covariance": float(weights.values.T @ alloc.cov.reindex(index=weights.index, columns=weights.index).values @ weights.values),
         "Portfolio Risk(%)": vol * 100,
         "Non-Systematic Var": non_sys_var,
         "Non-Systematic Risk(%)": non_sys_risk * 100,
@@ -243,10 +419,10 @@ def risk():
     current_metrics = _calculate_risk_metrics(weights_dict, alloc, portfolio_value, benchmark=benchmark)
     target_metrics = _calculate_risk_metrics(target_weights_dict, alloc, portfolio_value, benchmark=benchmark)
 
-    return jsonify({
+    return jsonify(_json_safe({
         "current": current_metrics,
         "target": target_metrics
-    })
+    }))
 
 @app.post("/api/update_params")
 def update_params():

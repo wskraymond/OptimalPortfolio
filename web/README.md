@@ -12,6 +12,26 @@ python web/make_credentials.py          # creates secrets outside the repo (defa
 python web/app.py                      # http://127.0.0.1:8080
 ```
 
+The dashboard talks only to this web app. The web app forwards `/api/*` and Socket.IO to the backend. Start Cassandra and the backend first:
+
+```bash
+export OP_CASSANDRA_HOST=127.0.0.1
+python3 -m pm.daily_job
+# First-time paper book only, and only if Portfolio is empty:
+# python3 -m pm.daily_job --seed-paper-if-empty
+PYTHONPATH=src:backend:twsapi_macunix/IBJts/source/pythonclient:. python backend/Server.py
+```
+
+The daily job calls the same generic retriever as `python3 -m pm.retrieve --ticker AAPL`. That program fetches free Yahoo historical prices, Yahoo news, SEC company facts and filings, ETF NAV, Tesla SEC 8-K exhibits when the ticker is TSLA, and the daily job also stores the FRED 10-year yield. Rows are written into Cassandra with source and as-of time. Schedule it with:
+
+```bash
+15 22 * * 1-5 cd /path/to/OptimalPortfolio && OP_CASSANDRA_HOST=127.0.0.1 /usr/bin/python3 -m pm.daily_job
+```
+
+The scheduled command does not pass `--seed-paper-if-empty`, so it will not insert paper holdings over an existing book. Interactive Brokers is not used. A later IB feed may supply historical prices only.
+
+The Decisions tab shows Cassandra data status, the ticker retrieve button, and the paper operating loop. The Financial statements tab downloads one ticker, stores the statements, and shows the analysis. The Valuation tab values that ticker from the stored downloaded rows and does not refetch.
+
 Login name defaults to `raymond`. The generated password is in
 `$OP_WEB_SECRETS_DIR/login_password` (mode 600). `python web/make_credentials.py --rotate` changes it.
 

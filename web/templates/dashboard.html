@@ -27,6 +27,9 @@
     <button class="tab" data-tab="covariance" role="tab">covariance</button>
     <button class="tab" data-tab="analyzer" role="tab">Analyzer</button>
     <button class="tab" data-tab="config" role="tab">Config</button>
+    <button class="tab" data-tab="decisions" role="tab">Decisions</button>
+    <button class="tab" data-tab="statements" role="tab">Financial statements</button>
+    <button class="tab" data-tab="valuation" role="tab">Valuation</button>
   </nav>
 
   <main>
@@ -48,6 +51,7 @@
         <div class="scroll"><table id="risk-table"></table></div>
       </div>
       <p id="alloc-msg" class="msg"></p>
+      <p id="tangent-reason" class="muted"></p>
     </section>
 
     <section id="tab-beta" class="panel">
@@ -72,6 +76,73 @@
       <select id="an-cmd"></select>
       <div><button id="an-run">Run Analysis</button> <span id="an-msg" class="msg"></span></div>
       <div id="an-results" class="results"></div>
+    </section>
+
+    <section id="tab-decisions" class="panel">
+      <div class="header-row">
+        <h2>Portfolio manager</h2>
+        <button id="pm-refresh-status">Refresh data status</button>
+        <button id="pm-paper-run">Run paper operating loop</button>
+      </div>
+      <p class="muted">Paper trades only, with fill history, mark-to-market P&amp;L, and a quarterly review versus the market. No broker orders are sent. No profit is claimed.</p>
+      <div class="param-bar">
+        <label>Ticker <input id="pm-retrieve-ticker" value="AAPL" size="10"></label>
+        <button id="pm-retrieve-btn">Retrieve</button>
+      </div>
+      <p class="muted">Retrieve runs the same program as <code>python3 -m pm.retrieve --ticker AAPL</code>. It downloads from the fixed free sources and stores rows in Cassandra. It does not paste copied values.</p>
+      <p id="pm-retrieve-status" class="msg"></p>
+      <div id="pm-retrieve-result"></div>
+      <p id="pm-status" class="msg">Loading data status…</p>
+      <div id="pm-data-status" class="scroll"></div>
+      <div id="pm-paper"></div>
+      <div id="pm-debt"></div>
+      <div id="pm-units"></div>
+      <div id="pm-intraday"></div>
+    </section>
+
+    <section id="tab-statements" class="panel">
+      <div class="header-row">
+        <h2>Financial statements</h2>
+      </div>
+      <p class="muted">Type a ticker and download. The retriever fetches SEC company facts, stores them in Cassandra with source and as-of time, then shows the income statement, balance sheet, cash flow statement, and analysis. Missing fields stay missing.</p>
+      <div class="param-bar">
+        <label>Ticker <input id="stmt-ticker" value="AAPL" size="10"></label>
+        <button id="stmt-download">Download</button>
+      </div>
+      <p id="stmt-status" class="msg"></p>
+      <div id="stmt-result"></div>
+    </section>
+
+    <section id="tab-valuation" class="panel">
+      <div class="header-row">
+        <h2>Valuation</h2>
+      </div>
+      <p class="muted">Uses the rows already downloaded and stored by the Financial statements tab. This tab does not refetch and does not use sample data. It shows a sector-appropriate estimate, the separate models, and whether that estimate is reliable enough to trade. Fair values are not raised toward market prices.</p>
+      <div class="param-bar">
+        <label>Ticker <input id="val-ticker" value="AAPL" size="10"></label>
+        <button id="val-run">Show valuation</button>
+        <button id="val-save">Save choice</button>
+      </div>
+      <div class="param-bar" id="val-families">
+        <span>Industry</span>
+        <label><input type="checkbox" name="val-family" value="automobile"> automobile</label>
+        <label><input type="checkbox" name="val-family" value="technology"> technology</label>
+        <label><input type="checkbox" name="val-family" value="retail_consumer"> retail/consumer</label>
+        <label><input type="checkbox" name="val-family" value="finance"> finance</label>
+        <label><input type="checkbox" name="val-family" value="general"> general</label>
+        <button type="button" id="val-sic-default">Use SIC industry</button>
+      </div>
+      <div class="param-bar" id="val-models">
+        <span>Models</span>
+        <label><input type="checkbox" name="val-model" value="unit_dcf"> unit DCF</label>
+        <label><input type="checkbox" name="val-model" value="fcff_dcf"> FCFF DCF</label>
+        <label><input type="checkbox" name="val-model" value="residual_income"> residual income</label>
+        <label><input type="checkbox" name="val-model" value="steady_business"> steady business</label>
+        <button type="button" id="val-model-default">Use sector default models</button>
+      </div>
+      <p class="muted">Leave industry unchecked to keep the stored SIC industry. Check more than one industry to set a hybrid. Leave models unchecked to use the sector default. A selected model with missing inputs is reported and is not filled in.</p>
+      <p id="val-status" class="msg"></p>
+      <div id="val-result"></div>
     </section>
 
     <section id="tab-config" class="panel">

@@ -67,31 +67,65 @@ class Allocation():
             traceback.print_exc()
 
         single_period_expense_series = np.multiply(single_period_expense_series, self.stat.holdingPeriodYear)
+        tickers = list(getattr(self.stat, "recvTickers", []) or [])
+        if tickers:
+            single_period_expense_series = pd.Series(single_period_expense_series).reindex(tickers).fillna(0.0)
         # print("single_period_margin_rate=", single_period_margin_rate)
         # print("single_period_expense_series=", single_period_expense_series)
         return single_period_margin_rate, single_period_expense_series
 
+    def _tickers(self):
+        recv = list(getattr(self.stat, "recvTickers", []) or [])
+        cols = list(self.returns.columns)
+        if recv and set(recv) == set(cols):
+            return recv
+        return cols
+
+    def _align_inputs(self):
+        tickers = self._tickers()
+        self.returns = self.returns.reindex(columns=tickers)
+        self.div_return = self.div_return.reindex(columns=tickers)
+        self.single_period_expense_series = (
+            pd.Series(self.single_period_expense_series).reindex(tickers).fillna(0.0)
+        )
+        return tickers
+
+    def _weight_series(self, weights):
+        tickers = list(self.cov.columns)
+        if isinstance(weights, pd.Series):
+            return weights.reindex(tickers).fillna(0.0).astype(float)
+        if isinstance(weights, dict):
+            return pd.Series(weights, dtype=float).reindex(tickers).fillna(0.0)
+        values = np.asarray(weights, dtype=float).reshape(-1)
+        if values.size != len(tickers):
+            raise ValueError("weight vector length does not match covariance tickers")
+        # A bare array is the covariance column order used by the optimizer and /api/risk.
+        return pd.Series(values, index=tickers)
+
     def preload(self):
+        tickers = self._align_inputs()
         HPR_1 = np.exp(self.returns.mean() * self.stat.no_of_days)
         # total return => captial gain + tax adjusted dividend gain - etf expense
         # total_HPR_1 = np.exp(self.returns.sum(axis=0) + self.div_return.sum(axis=0) + self.single_period_expense_series)
         # if window size == self.stat.no_of_days, then actually we don't need to calculate mean and multiply
         total_HPR_1 = np.exp(
             (self.returns.mean() + self.div_return.mean()) * self.stat.no_of_days + self.single_period_expense_series)
+        total_HPR_1 = pd.Series(total_HPR_1).reindex(tickers)
+        HPR_1 = pd.Series(HPR_1).reindex(tickers)
         log_var = self.returns.var(skipna=True) * self.stat.no_of_days
+        log_var = pd.Series(log_var).reindex(tickers)
         diff = np.exp(-1 * np.sqrt(log_var))
         std = np.subtract(diff * HPR_1, HPR_1)
-        var = pd.DataFrame()
-        for i in range(0, std.size):
-            scalar = std[i]
-            ds = std * scalar
-            var[self.stat.recvTickers[i]] = ds
+        std = pd.Series(std).reindex(tickers)
+        var = pd.DataFrame(index=tickers, columns=tickers, dtype=float)
+        for ticker in tickers:
+            var[ticker] = std * float(std.loc[ticker])
 
         self.std = std
         self.var = var
-        self.corr = self.returns.corr()
-        self.cov = self.corr * var
-        self.hpr = np.subtract(total_HPR_1, 1)
+        self.corr = self.returns.corr().reindex(index=tickers, columns=tickers)
+        self.cov = (self.corr * self.var).reindex(index=tickers, columns=tickers)
+        self.hpr = pd.Series(np.subtract(total_HPR_1, 1)).reindex(tickers)
 
     def weighted_cov(self, weights: pd.Series) -> pd.DataFrame:
         """
@@ -104,9 +138,11 @@ class Allocation():
 
     def gen_ret_vol_sr_func(self):
         def get_ret_vol_sr(weights):
-            weights = np.array(weights)
-            ret = np.sum(self.hpr * weights)
-            vol = np.sqrt(np.dot(weights.T, np.dot(self.cov, weights)))
+            weights = self._weight_series(weights)
+            hpr = pd.Series(self.hpr).reindex(weights.index)
+            ret = float((hpr * weights).sum())
+            cov = self.cov.reindex(index=weights.index, columns=weights.index)
+            vol = float(np.sqrt(weights.values.T @ cov.values @ weights.values))
             sr = (ret - self.single_period_margin_rate) / vol
             return np.array([ret, vol, sr])
 
@@ -134,10 +170,33 @@ class Allocation():
         # Our initial guess will be 25% for each stock (or 0.25), and the bounds will be a tuple (0,1) for each stock,
         # print("The number of stocks retrieved=", len(self.stat.recvTickers))
         cons = ({'type': 'eq', 'fun': self.gen_check_sum_func()})
-        bounds = [[0] * 2] * len(self.stat.recvTickers)
-        bounds[0][1] = 1
+        # Independent bounds. The previous [[0]*2]*n form shared one list, so a
+        # later mutation changed every asset's bounds together.
+        bounds = [(0.0, 1.0) for _ in self.stat.recvTickers]
         equal_size = 1 / len(self.stat.recvTickers)
         init_guess = [equal_size] * len(self.stat.recvTickers)
+
+        hpr = pd.Series(self.hpr).reindex(self.stat.recvTickers)
+        finite = hpr.replace([np.inf, -np.inf], np.nan).dropna()
+        self.optimize_detail = {
+            "method": "SLSQP max Sharpe, long-only, weights sum to 1, each weight in [0, 1]",
+            "holding_period_years": self.stat.holdingPeriodYear,
+            "hpr": {t: (None if pd.isna(hpr.get(t)) else float(hpr.get(t))) for t in self.stat.recvTickers},
+            "success": False,
+            "message": None,
+            "concentrated": False,
+            "reason": None,
+        }
+        if len(finite) < len(self.stat.recvTickers):
+            missing = [t for t in self.stat.recvTickers if t not in finite.index]
+            self.optimize_detail["message"] = "Holding-period return is missing for: " + ", ".join(missing)
+            self.optimize_detail["reason"] = (
+                "Optimizer was not given a complete return vector. Missing returns are not replaced with zeros."
+            )
+            equal = {t: equal_size for t in self.stat.recvTickers}
+            self.df = pd.DataFrame(equal, index=[0]).transpose()
+            self.sr_data = self.gen_ret_vol_sr_func()([equal_size] * len(self.stat.recvTickers))
+            return
 
         opt_result = minimize(self.gen_neg_sharpe_func(), init_guess, method='SLSQP', bounds=bounds, constraints=cons)
         self.df = {}
@@ -147,11 +206,28 @@ class Allocation():
             j += 1
 
         self.df = pd.DataFrame(self.df, index=[0]).transpose()
-        # print(self.df)
-
-        # We want the key x from the dictionary, which is an array with the weights of the portfolio that has the maximum Sharpe ratio.
-        # If we use our function get_ret_vol_sr we get the return, volatility, and sharpe ratio:
         self.sr_data = self.gen_ret_vol_sr_func()(opt_result.x)
+        weights = self.get_allocation()
+        top = max(weights, key=weights.get)
+        concentrated = weights[top] >= 0.99
+        sharpes = {}
+        for t in self.stat.recvTickers:
+            vol = float(self.std[t]) if t in self.std.index else None
+            ret = float(hpr[t])
+            sharpes[t] = None if not vol else (ret - self.single_period_margin_rate) / abs(vol)
+        self.optimize_detail.update({
+            "success": bool(opt_result.success),
+            "message": str(opt_result.message),
+            "weights": weights,
+            "asset_sharpe": sharpes,
+            "concentrated": concentrated,
+            "reason": (
+                f"Max-Sharpe optimizer placed {weights[top]*100:.1f}% in {top}. "
+                f"That name had holding-period return {float(hpr[top]):.4f} and the highest usable Sharpe among the loaded assets."
+                if concentrated else
+                "Max-Sharpe optimizer returned a diversified long-only portfolio."
+            ),
+        })
 
     def get_result(self):
         return {
@@ -185,10 +261,10 @@ class Allocation():
         Rf = self.single_period_margin_rate
 
         # Market’s realized return over the holding period
-        Rm = self.hpr[benchmark]
+        Rm = float(pd.Series(self.hpr).loc[benchmark])
 
         # Market volatility
-        sigma_m = self.std[self.cov.columns.get_loc(benchmark)]
+        sigma_m = float(pd.Series(self.std).loc[benchmark])
 
         # M² Alpha calculation
         if σ_p > 0:
@@ -213,7 +289,7 @@ class Allocation():
         tickers = self.stat.recvTickers
 
         # 1. Realized period return (array of holding‐period returns)
-        R_period = pd.Series(self.hpr, index=tickers)
+        R_period = pd.Series(self.hpr).reindex(tickers)
 
         # 2. Risk‐free return over the same holding period
         rf_period = self.single_period_margin_rate

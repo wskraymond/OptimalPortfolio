@@ -16,6 +16,7 @@ import traceback
 from numpy.lib.stride_tricks import sliding_window_view
 from ibapi.contract import Contract
 from data.store import Store
+from analytics.expense_ratio import expense_ratio_fraction
 from datetime import datetime
 import mplcursors
 import yfinance as yf
@@ -110,25 +111,35 @@ class Stats():
                     toDate=dt.date.today()
                 )
 
-                # Fetch expense ratio data
-                expense_ratio_data = self.store.select_fund(contract.symbol).expense_ratio
-
-                # Collect dividend data
+                # Collect dividend data even when the fund table has no expense row.
                 if not div_data.empty:
                     div_dict[contract.symbol] = div_data['amount']
 
-                # Collect expense ratio data
-                expense_ratio_dict[contract.symbol] = expense_ratio_data
+                # Missing expense ratios are treated as zero. Stocks usually have no
+                # fund row; aborting here previously dropped that ticker's dividends
+                # and left holding-period returns as NaN.
+                fund = self.store.select_fund(contract.symbol)
+                raw = 0.0 if fund is None else float(fund.expense_ratio or 0.0)
+                source = None
+                lookup = getattr(self.store, "expense_ratio_source", None)
+                if callable(lookup):
+                    source = lookup(contract.symbol)
+                expense_ratio_dict[contract.symbol] = expense_ratio_fraction(raw, source=source)
 
             except Exception as error:
                 print(f"An error occurred while processing {contract.symbol}: {error}")
                 traceback.print_exc()
+                expense_ratio_dict.setdefault(contract.symbol, 0.0)
 
         # Build DataFrame and Series at once
         self.div = pd.DataFrame(div_dict, index=self.Closeprice.index)
         self.div = self.div[self.div.index >= pd.to_datetime(self.fromDate)].fillna(0.0)
+        if self.recvTickers:
+            self.div = self.div.reindex(columns=self.recvTickers).fillna(0.0)
 
         self.expense_ratio = pd.Series(expense_ratio_dict, dtype=float)
+        if self.recvTickers:
+            self.expense_ratio = self.expense_ratio.reindex(self.recvTickers).fillna(0.0)
 
 
 

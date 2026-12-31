@@ -395,19 +395,22 @@ def dashboard():
 
 # ---------------------------------------------------------------- backend API proxy
 backend_http = requests.Session()
-GET_ENDPOINTS = {"positions", "covariance", "betas", "tangent", "risk"}
-POST_ENDPOINTS = {"update_input", "update_params"}
+GET_ENDPOINTS = {"positions", "covariance", "betas", "tangent", "tangent_detail", "risk", "data_status", "fundamentals", "pm/paper/latest", "unit_path", "intraday_risk", "pm/statements", "pm/valuation", "pm/valuation_choice"}
+POST_ENDPOINTS = {"update_input", "update_params", "pm/paper/run", "pm/retrieve"}
 
 
 def _proxy(method, endpoint):
     try:
         if method == "GET":
-            r = backend_http.get(f"{BACKEND_URL}/api/{endpoint}", timeout=180)
+            query = request.query_string.decode("utf-8")
+            url = f"{BACKEND_URL}/api/{endpoint}" + (("?" + query) if query else "")
+            r = backend_http.get(url, timeout=180)
         else:
             body = request.get_json(silent=True)
             if not isinstance(body, dict):
                 return jsonify({"error": "JSON object required"}), 400
-            r = backend_http.post(f"{BACKEND_URL}/api/{endpoint}", json=body, timeout=180)
+            timeout = 600 if endpoint == "pm/retrieve" else 180
+            r = backend_http.post(f"{BACKEND_URL}/api/{endpoint}", json=body, timeout=timeout)
     except requests.RequestException:
         log.exception("backend unreachable")
         return jsonify({"error": "backend unavailable"}), 502
@@ -423,14 +426,14 @@ def _proxy(method, endpoint):
     return resp
 
 
-@app.get("/api/<endpoint>")
+@app.get("/api/<path:endpoint>")
 def api_get(endpoint):
     if endpoint not in GET_ENDPOINTS:
         abort(404)
     return _proxy("GET", endpoint)
 
 
-@app.post("/api/<endpoint>")
+@app.post("/api/<path:endpoint>")
 def api_post(endpoint):
     if endpoint not in POST_ENDPOINTS:
         abort(404)

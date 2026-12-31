@@ -293,6 +293,32 @@ def run_paper_quarter(store, version, weeks=13):
     spy = store.load_prices(BENCHMARK)
     if len(spy) < 80:
         raise RuntimeError("Not enough Cassandra prices for a quarterly paper review")
+    from pm.price_qc import review_price_qc
+    qc = review_price_qc(store, list(dict.fromkeys(tickers)))
+    if not qc.get("passed"):
+        book = PaperBook(cash=START_CASH)
+        review = {
+            "quarter_end": None,
+            "weeks": 0,
+            "paper_return": None,
+            "paper_sharpe": None,
+            "market_benchmark": BENCHMARK,
+            "market_return": None,
+            "market_sharpe": None,
+            "improvement_triggered": False,
+            "review_trusted": False,
+            "price_qc": qc,
+            "fill_count": 0,
+            "findings": ["Price QC failed before any paper trade. Untrusted prices were not used for fills."],
+            "platform_version": version["version_id"],
+            "rules": dict(rules),
+            "notes": [
+                "Paper execution only. No broker orders were sent.",
+                "No profit is claimed.",
+                "Paper fills from untrusted prices are not a result.",
+            ],
+        }
+        return {"bundle": bundle, "book": book, "marks": [], "review": review, "week_dates": []}
     dates = [row["date"] for row in spy]
     week_dates = _week_ends(dates)[-weeks:]
     book = PaperBook(cash=START_CASH)
@@ -332,16 +358,8 @@ def run_paper_quarter(store, version, weeks=13):
         ]
     review["unreliable_stock_tickers"] = unreliable
     review["first_targets"] = (marks[0] or {}).get("targets") if marks else {}
-    from pm.price_qc import review_price_qc
-    qc_tickers = list(dict.fromkeys(tickers))
-    review["price_qc"] = review_price_qc(store, qc_tickers)
-    review["review_trusted"] = bool(review["price_qc"].get("passed"))
-    if not review["review_trusted"]:
-        review["findings"] = list(review.get("findings") or [])
-        review["findings"].append(
-            "Price QC failed. Sharpe was not used to decide a rebalance or a platform-version change."
-        )
-        review["improvement_triggered"] = False
+    review["price_qc"] = qc
+    review["review_trusted"] = True
     return {"bundle": bundle, "book": book, "marks": marks, "review": review, "week_dates": week_dates}
 
 
@@ -368,6 +386,15 @@ def version_is_worse(candidate_review, previous_review):
 
 
 def choose_active_version(previous, previous_review, candidate, candidate_review):
+    if previous_review.get("review_trusted") is False or candidate_review.get("review_trusted") is False:
+        return {
+            "regressed": False,
+            "restored": False,
+            "trusted": False,
+            "version": dict(previous),
+            "cause": "Price QC failed, so the previous platform version was kept and no new version id was written.",
+            "applied_change": None,
+        }
     if version_is_worse(candidate_review, previous_review):
         restored = {
             "version_id": next_version_id(previous.get("version_id")),
@@ -461,8 +488,36 @@ def run_operating_loop(weeks=13, store=None):
     store = store or MarketStore()
     try:
         ensure_paper_tables(store)
-        clear_paper_history(store)
         version = current_version()
+        from pm.price_qc import review_price_qc
+        portfolio = store.load_portfolio() if hasattr(store, "load_portfolio") else []
+        qc_tickers = []
+        for row in portfolio:
+            try:
+                from pm.retrieve import normalize_ticker
+                qc_tickers.append(normalize_ticker(row.get("ticker")))
+            except ValueError:
+                qc_tickers.append(row.get("ticker"))
+        if BENCHMARK not in qc_tickers:
+            qc_tickers.append(BENCHMARK)
+        qc = review_price_qc(store, qc_tickers)
+        if not qc.get("passed"):
+            review = {
+                "review_trusted": False,
+                "price_qc": qc,
+                "platform_version": version.get("version_id"),
+                "fill_count": 0,
+                "findings": ["Price QC failed. The previous platform version was kept, and no paper fills were recorded."],
+                "notes": ["Paper fills from untrusted prices are not a result.", "No broker orders were sent."],
+            }
+            return {
+                "version": version,
+                "fills": [],
+                "marks": [],
+                "review": review,
+                "history": load_paper_history(store),
+            }
+        clear_paper_history(store)
         previous_version = {
             "version_id": "platform-0.3.0",
             "rules": dict(GROWTH_RULES),
@@ -480,6 +535,19 @@ def run_operating_loop(weeks=13, store=None):
         candidate_review = candidate["review"]
         choice = choose_active_version(previous_version, previous_review, candidate_version, candidate_review)
         after_version = choice["version"]
+        if choice.get("trusted") is False:
+            return {
+                "version": version,
+                "fills": [],
+                "marks": [],
+                "review": {
+                    "review_trusted": False,
+                    "platform_version": version.get("version_id"),
+                    "fill_count": 0,
+                    "findings": [choice["cause"]],
+                },
+                "history": load_paper_history(store),
+            }
         _persist_version(store, after_version)
         if choice["restored"]:
             after = run_paper_quarter(store, after_version, weeks=weeks)

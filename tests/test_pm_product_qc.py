@@ -125,6 +125,24 @@ class ReviewMetricTests(unittest.TestCase):
         self.assertFalse(diagnosis["changed"])
         self.assertIn("QC", diagnosis["cause"])
 
+    def test_untrusted_candidate_review_keeps_the_previous_version_id(self):
+        from pm.operating_loop import choose_active_version
+
+        previous = {
+            "version_id": "platform-0.4.0",
+            "rules": {"require_workbook_reconciliation": True, "weekly_step": 0.5},
+        }
+        candidate = {
+            "version_id": "platform-0.4.0",
+            "rules": {"require_workbook_reconciliation": False, "weekly_step": 0.5},
+        }
+        previous_review = {"paper_return": -0.01, "paper_sharpe": -0.1, "review_trusted": False}
+        candidate_review = {"paper_return": -0.02, "paper_sharpe": -0.2, "review_trusted": False}
+        choice = choose_active_version(previous, previous_review, candidate, candidate_review)
+        self.assertEqual(choice["version"]["version_id"], "platform-0.4.0")
+        self.assertEqual(choice["version"]["rules"], previous["rules"])
+        self.assertFalse(choice.get("trusted", True))
+
 
 class ScoreFloorTests(unittest.TestCase):
     def test_missing_valuation_is_recorded_and_negative_score_is_not_lifted(self):

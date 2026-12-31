@@ -12,7 +12,8 @@ class PaperBookTests(unittest.TestCase):
         self.assertEqual(fill["price"], 100.0)
         self.assertEqual(fill["filled_at"], "2026-09-01")
         snap = book.snapshot({"AAPL": 110.0}, "2026-09-08")
-        self.assertAlmostEqual(snap["nav"], 10000 - 1000 + 1100)
+        self.assertAlmostEqual(fill["trading_cost"], 0.5)
+        self.assertAlmostEqual(snap["nav"], 10000 - 1000 - 0.5 + 1100)
         self.assertEqual(snap["holdings"][0]["qty"], 10)
 
     def test_sell_cannot_exceed_position(self):

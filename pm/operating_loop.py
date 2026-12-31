@@ -187,12 +187,62 @@ def _rebalance(book, targets, prices, as_of, reason, full, weekly_step):
         book.fill(ticker, side, qty, px, as_of, reason)
 
 
+def _period_returns(navs):
+    out = []
+    for i in range(1, len(navs)):
+        if navs[i - 1]:
+            out.append(navs[i] / navs[i - 1] - 1.0)
+    return out
+
+
+def _volatility(navs):
+    rets = _period_returns(navs)
+    if len(rets) < 2:
+        return None
+    mean = sum(rets) / len(rets)
+    var = sum((x - mean) ** 2 for x in rets) / (len(rets) - 1)
+    return math.sqrt(var)
+
+
+def _max_drawdown(navs):
+    if not navs:
+        return None
+    peak = navs[0]
+    worst = 0.0
+    for nav in navs:
+        if nav > peak:
+            peak = nav
+        if peak:
+            worst = min(worst, nav / peak - 1.0)
+    return worst
+
+
+def _active_stats(paper_navs, spy_navs):
+    paper = _period_returns(paper_navs)
+    market = _period_returns(spy_navs)
+    n = min(len(paper), len(market))
+    if n < 2:
+        return None, None, None
+    active = [paper[i] - market[i] for i in range(n)]
+    mean = sum(active) / n
+    var = sum((x - mean) ** 2 for x in active) / (n - 1)
+    tracking = math.sqrt(var)
+    info = None if tracking == 0 else mean / tracking
+    active_return = None
+    if paper_navs and spy_navs and paper_navs[0] and spy_navs[0]:
+        active_return = (paper_navs[-1] / paper_navs[0] - 1.0) - (spy_navs[-1] / spy_navs[0] - 1.0)
+    return active_return, tracking, info
+
+
 def _review_from_marks(week_dates, marks, spy_navs, book, version, rules):
     paper_navs = [m["nav"] for m in marks]
     paper_return = (paper_navs[-1] / paper_navs[0] - 1.0) if paper_navs and paper_navs[0] else None
     market_return = (spy_navs[-1] / spy_navs[0] - 1.0) if spy_navs and spy_navs[0] else None
     paper_sharpe = _sharpe(paper_navs)
     market_sharpe = _sharpe(spy_navs)
+    active_return, tracking_error, information_ratio = _active_stats(paper_navs, spy_navs)
+    paper_volatility = _volatility(paper_navs)
+    paper_drawdown = _max_drawdown(paper_navs)
     lagged = False
     reasons = []
     if paper_return is not None and market_return is not None and paper_return < market_return - LAG_RETURN:
@@ -215,6 +265,11 @@ def _review_from_marks(week_dates, marks, spy_navs, book, version, rules):
         "market_benchmark": BENCHMARK,
         "market_return": market_return,
         "market_sharpe": market_sharpe,
+        "active_return": active_return,
+        "tracking_error": tracking_error,
+        "information_ratio": information_ratio,
+        "paper_volatility": paper_volatility,
+        "paper_max_drawdown": paper_drawdown,
         "beat_market": None if paper_return is None or market_return is None else paper_return > market_return,
         "improvement_triggered": lagged,
         "findings": reasons,
@@ -277,6 +332,16 @@ def run_paper_quarter(store, version, weeks=13):
         ]
     review["unreliable_stock_tickers"] = unreliable
     review["first_targets"] = (marks[0] or {}).get("targets") if marks else {}
+    from pm.price_qc import review_price_qc
+    qc_tickers = list(dict.fromkeys(tickers))
+    review["price_qc"] = review_price_qc(store, qc_tickers)
+    review["review_trusted"] = bool(review["price_qc"].get("passed"))
+    if not review["review_trusted"]:
+        review["findings"] = list(review.get("findings") or [])
+        review["findings"].append(
+            "Price QC failed. Sharpe was not used to decide a rebalance or a platform-version change."
+        )
+        review["improvement_triggered"] = False
     return {"bundle": bundle, "book": book, "marks": marks, "review": review, "week_dates": week_dates}
 
 
@@ -291,6 +356,8 @@ def next_version_id(version_id):
 
 
 def version_is_worse(candidate_review, previous_review):
+    if candidate_review.get("review_trusted") is False or previous_review.get("review_trusted") is False:
+        return False
     cand_ret = candidate_review.get("paper_return")
     prev_ret = previous_review.get("paper_return")
     cand_sharpe = candidate_review.get("paper_sharpe")
@@ -336,6 +403,13 @@ def choose_active_version(previous, previous_review, candidate, candidate_review
 def diagnose_and_improve(review, version, unreliable_stock_tickers=None):
     rules = dict(version.get("rules") or LEGACY_RULES)
     unreliable = list(unreliable_stock_tickers or review.get("unreliable_stock_tickers") or [])
+    if review.get("review_trusted") is False:
+        return {
+            "changed": False,
+            "cause": "Price QC failed, so Sharpe was not used to change the platform version.",
+            "human_wait": False,
+            "version": version,
+        }
     if not review.get("improvement_triggered"):
         return {
             "changed": False,
@@ -363,23 +437,6 @@ def diagnose_and_improve(review, version, unreliable_stock_tickers=None):
             "changed": True,
             "cause": cause,
             "applied_change": "Set use_unreliable_stock_valuation to false so a broken fair value cannot force a reduce.",
-            "human_wait": False,
-            "version": new_version,
-        }
-    if float(rules.get("weekly_step") or 0.5) < 1.0:
-        new_rules = dict(rules)
-        new_rules["weekly_step"] = 1.0
-        new_version = {
-            "version_id": (version.get("version_id") or "platform-0.2.0") + "+weekly-full",
-            "previous": version.get("version_id"),
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "rules": new_rules,
-            "notes": "Weekly paper trades now move all the way to the current target.",
-        }
-        return {
-            "changed": True,
-            "cause": "After unreliable valuations were removed, the paper quarter still lagged. Weekly trades were only moving halfway to target.",
-            "applied_change": "Raise weekly_step from 0.5 to 1.0.",
             "human_wait": False,
             "version": new_version,
         }

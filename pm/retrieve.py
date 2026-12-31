@@ -40,7 +40,9 @@ TESLA_SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK0001318605.json"
 
 
 def normalize_ticker(ticker):
-    text = str(ticker or "").strip().upper()
+    text = str(ticker or "").strip().upper().replace(" ", "-")
+    if text in {"BRK.B", "BRKB", "BRK-B"}:
+        text = "BRK-B"
     if not TICKER_RE.match(text):
         raise ValueError("Ticker must be letters, digits, dot, or hyphen.")
     return text
@@ -437,6 +439,7 @@ def run_ticker_action(
             result["agent_collected"] = False
             return result
 
+        from pm.macro import ensure_dgs10
         retrieved = retrieve_and_store(
             normalized,
             store,
@@ -444,6 +447,13 @@ def run_ticker_action(
             fetchers=fetchers,
             include_intraday=include_intraday,
         )
+        try:
+            macro = ensure_dgs10(store)
+        except Exception as exc:
+            macro = None
+            retrieved.setdefault("errors", []).append({"step": "fred_dgs10", "error": str(exc)})
+            retrieved.setdefault("missing", []).append("fred_dgs10")
+        retrieved["macro"] = macro
         stored = stored_snapshot(store, normalized)
         payload = {
             "ticker": normalized,

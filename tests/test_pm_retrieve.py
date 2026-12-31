@@ -90,6 +90,14 @@ class FakeStore:
     def latest_macro(self, series_id="DGS10"):
         return self.macros.get(series_id)
 
+    def insert_macro(self, series):
+        self.macros[series["series_id"]] = {
+            "date": series.get("last_date"),
+            "value": series.get("last_value"),
+            "source": series.get("source"),
+            "as_of": series.get("as_of"),
+        }
+
     def insert_model_valuation(self, payload):
         self.valuations.append(payload)
 

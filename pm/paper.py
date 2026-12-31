@@ -15,11 +15,19 @@ def utcnow():
     return datetime.now(timezone.utc)
 
 
+# Paper assumption only. No broker commission feed is connected.
+PAPER_COST_BPS = 5.0
+
+
 class PaperBook:
-    def __init__(self, cash=100000.0, positions=None):
+    def __init__(self, cash=100000.0, positions=None, cost_bps=PAPER_COST_BPS):
         self.cash = float(cash)
         self.positions = positions or {}  # ticker -> {qty, avg_cost}
         self.fills = []
+        self.cost_bps = float(cost_bps)
+
+    def _cost(self, qty, price):
+        return qty * price * self.cost_bps / 10000.0
 
     def fill(self, ticker, side, qty, price, filled_at, reason):
         qty = int(qty)
@@ -29,10 +37,13 @@ class PaperBook:
         side = side.lower()
         pos = self.positions.get(ticker) or {"qty": 0, "avg_cost": 0.0}
         if side == "buy":
-            cost = qty * price
+            trade_cost = self._cost(qty, price)
+            cost = qty * price + trade_cost
             if cost > self.cash + 1e-6:
-                qty = int(self.cash // price)
-                cost = qty * price
+                affordable = self.cash / (price * (1.0 + self.cost_bps / 10000.0))
+                qty = int(affordable)
+                trade_cost = self._cost(qty, price)
+                cost = qty * price + trade_cost
             if qty <= 0:
                 return None
             new_qty = pos["qty"] + qty
@@ -43,8 +54,9 @@ class PaperBook:
             qty = min(qty, int(pos["qty"]))
             if qty <= 0:
                 return None
+            trade_cost = self._cost(qty, price)
             pos["qty"] -= qty
-            self.cash += qty * price
+            self.cash += qty * price - trade_cost
             if pos["qty"] == 0:
                 pos["avg_cost"] = 0.0
         else:
@@ -58,6 +70,9 @@ class PaperBook:
             "price": price,
             "filled_at": filled_at,
             "reason": reason,
+            "trading_cost": round(trade_cost, 4),
+            "cost_bps": self.cost_bps,
+            "cost_note": "Paper assumption of 5 bps. No broker commission feed is connected.",
             "cash_after": round(self.cash, 4),
         }
         self.fills.append(record)

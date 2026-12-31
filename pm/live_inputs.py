@@ -250,6 +250,12 @@ def load_live_bundle(store=None, rules=None):
         as_of_prices = []
         for row in portfolio:
             ticker = row["ticker"]
+            try:
+                from pm.retrieve import normalize_ticker
+                ticker = normalize_ticker(ticker)
+            except ValueError:
+                missing.append(f"ticker:{row['ticker']}")
+                continue
             series = store.load_prices(ticker)
             if len(series) < 30:
                 missing.append(f"prices:{ticker}")

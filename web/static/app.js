@@ -395,6 +395,12 @@
         " · market return " + review.market_return +
         " · paper Sharpe " + review.paper_sharpe +
         " · market Sharpe " + review.market_sharpe +
+        " · active return " + review.active_return +
+        " · tracking error " + review.tracking_error +
+        " · information ratio " + review.information_ratio +
+        " · volatility " + review.paper_volatility +
+        " · max drawdown " + review.paper_max_drawdown +
+        " · price QC " + String(review.review_trusted) +
         " · beat market " + String(review.beat_market) +
         " · improvement triggered " + String(review.improvement_triggered)));
       if (review.before && review.after) {
@@ -424,8 +430,8 @@
     }
     const fills = history.fills || [];
     const table = el("table");
-    fillTable(table, ["Time", "Ticker", "Side", "Qty", "Price", "Reason"],
-      fills.slice(-20).map((f) => ({ cells: [f.filled_at, f.ticker, f.side, f.qty, f.price, f.reason] })),
+    fillTable(table, ["Time", "Ticker", "Side", "Qty", "Price", "Cost", "Reason"],
+      fills.slice(-20).map((f) => ({ cells: [f.filled_at, f.ticker, f.side, f.qty, f.price, f.trading_cost, f.reason] })),
       { textCols: [0, 1, 2, 5] });
     const wrap = el("div", null, "scroll");
     wrap.appendChild(table);

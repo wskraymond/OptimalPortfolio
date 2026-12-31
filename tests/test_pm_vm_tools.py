@@ -183,7 +183,7 @@ class MarkToMarketTests(unittest.TestCase):
         mark = mark_book_from_cassandra(store, book, "2026-12-26")
         self.assertEqual(mark["price_source"], "cassandra_daily_close")
         self.assertAlmostEqual(mark["holdings"][0]["price"], 123.45)
-        self.assertAlmostEqual(mark["nav"], 10000 - 1000 + 1234.5)
+        self.assertAlmostEqual(mark["nav"], 10000 - 1000 - 0.5 + 1234.5)
         self.assertEqual(mark["holdings"][0]["close_source"], "virtual_manager_tool")
         self.assertEqual(mark["holdings"][0]["close_date"], "2026-12-26")
 

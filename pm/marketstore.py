@@ -391,23 +391,40 @@ class MarketStore:
             self.ensure_stock(row["ticker"])
         return {"seeded": True, "count": len(holdings), "account_id": "PAPER-CLOUD"}
 
+    def _price_tickers(self, ticker):
+        raw = str(ticker or "").strip().upper()
+        aliases = []
+        try:
+            from pm.retrieve import normalize_ticker
+            aliases.append(normalize_ticker(raw))
+        except ValueError:
+            pass
+        for item in (raw, raw.replace(" ", "-"), raw.replace("-", " ")):
+            if item and item not in aliases:
+                aliases.append(item)
+        return aliases or [raw]
+
     def latest_close(self, ticker):
-        row = self.session.execute(
-            "SELECT date, close FROM dailyprice WHERE ticker=%s LIMIT 1",
-            (ticker,),
-        ).one()
-        if not row:
-            return None
-        return {"date": row.date, "close": row.close}
+        for symbol in self._price_tickers(ticker):
+            row = self.session.execute(
+                "SELECT date, close FROM dailyprice WHERE ticker=%s LIMIT 1",
+                (symbol,),
+            ).one()
+            if row:
+                return {"date": row.date, "close": row.close, "ticker": symbol}
+        return None
 
     def load_prices(self, ticker, limit=1600):
-        rows = self.session.execute(
-            "SELECT date, close, high, low FROM dailyprice WHERE ticker=%s LIMIT %s",
-            (ticker, limit),
-        )
-        out = [{"date": r.date.isoformat() if hasattr(r.date, "isoformat") else str(r.date), "ticker": ticker, "close": r.close} for r in rows]
-        out.sort(key=lambda x: x["date"])
-        return out
+        for symbol in self._price_tickers(ticker):
+            rows = self.session.execute(
+                "SELECT date, close, high, low FROM dailyprice WHERE ticker=%s LIMIT %s",
+                (symbol, limit),
+            )
+            out = [{"date": r.date.isoformat() if hasattr(r.date, "isoformat") else str(r.date), "ticker": symbol, "close": r.close} for r in rows]
+            if out:
+                out.sort(key=lambda x: x["date"])
+                return out
+        return []
 
     def load_portfolio(self):
         rows = self.session.execute("SELECT ticker, account_id, position_type, qty, price, market_value, avg_cost, target_weight FROM portfolio")
@@ -437,7 +454,11 @@ class MarketStore:
         if not row:
             return None
         payload = json.loads(row.payload)
-        return payload.get("payload") or payload
+        stored = payload.get("payload") or payload
+        if stored.get("fair_value") is None or stored.get("available") is False or stored.get("reliable_for_trade") is False:
+            stored = dict(stored)
+            stored["usable_for_weights"] = False
+        return stored
 
     def save_valuation_choice(self, ticker, families, models):
         now = utcnow()

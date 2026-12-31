@@ -258,9 +258,16 @@ def _apply_live_weights(cards, current, risk, max_weight, high_risk, band):
         scores[ticker] = score
         card["score"] = round(score, 4)
         card["_score_reasons"] = reasons
+        card["valuation_missing"] = gap is None
+        if gap is None:
+            reasons.append("valuation was missing, so the score was not floored to hide that gap")
 
-    raw = {t: max(scores[t], 0.1) for t in scores}
-    suggested = _renormalize(raw, max_weight)
+    # A negative score is not lifted to 0.1. Non-positive scores get no score weight.
+    raw = {t: scores[t] if scores[t] > 0 else 0.0 for t in scores}
+    if sum(raw.values()) <= 0:
+        suggested = _renormalize({t: max(current.get(t, 0.0), 0.0) for t in scores}, max_weight)
+    else:
+        suggested = _renormalize(raw, max_weight)
     for card in cards:
         ticker = card["ticker"]
         card["suggested_weight_pct"] = suggested[ticker]
@@ -292,6 +299,7 @@ def _apply_live_weights(cards, current, risk, max_weight, high_risk, band):
         card["rationale"] = (
             why + ". Score uses " + "; ".join(card["_score_reasons"]) +
             f". Suggested {suggested[ticker]:.2f}% versus current {current[ticker]:.2f}%."
+            + (" Valuation was missing." if card.get("valuation_missing") else "")
         )
         card.pop("_score_reasons", None)
     return suggested, cards

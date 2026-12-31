@@ -71,7 +71,8 @@ def value_from_store(ticker, store, families=None, models=None, save=False):
             "valuation": None,
         }
 
-    macro = store.latest_macro("DGS10")
+    from pm.macro import ensure_dgs10
+    macro = ensure_dgs10(store)
     rf = None if not macro else macro.get("value")
     series = store.load_prices(ticker)
     spy_series = store.load_prices("SPY")
